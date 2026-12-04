@@ -1,7 +1,6 @@
 // Pulls the Node 22 runtime for Windows into desktop/src-tauri/binaries/.
 // The Windows installer bundles node.exe alongside the app (see
 // tauri.windows.conf.json). Other platforms aren't packaged.
-import { execSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import https from "node:https";
 import { dirname, join } from "node:path";
@@ -18,8 +17,10 @@ if (process.platform !== "win32") {
 }
 
 const targetExe = join(binDir, "node.exe");
+/** A real node.exe is far larger, so anything below this is an error page or a stub. */
+const MIN_BYTES = 1024 * 1024;
 
-if (existsSync(targetExe) && statSync(targetExe).size > 1024 * 1024) {
+if (existsSync(targetExe) && statSync(targetExe).size > MIN_BYTES) {
   const mb = (statSync(targetExe).size / 1024 / 1024).toFixed(1);
   console.log(`${targetExe} already present (${mb} MB) — delete to refetch`);
   process.exit(0);
@@ -68,42 +69,30 @@ function follow(url, dest, redirects = 5) {
   });
 }
 
-async function fetchAndExtract() {
+async function fetchRuntime() {
   const arch = process.arch === "arm64" ? "arm64" : "x64";
-  const archiveBase = `node-v${NODE_VERSION}-win-${arch}`;
-  const archiveFile = `${archiveBase}.zip`;
-  const url = `https://nodejs.org/dist/v${NODE_VERSION}/${archiveFile}`;
-  const archivePath = join(binDir, archiveFile);
-  const extractDir = join(binDir, "_extract");
+  // nodejs.org publishes the same binary the release archive carries, so the
+  // runtime is fetched as a file: no archive, and no extractor whose behaviour
+  // depends on which shell host happens to be on PATH.
+  const url = `https://nodejs.org/dist/v${NODE_VERSION}/win-${arch}/node.exe`;
+  const partial = `${targetExe}.part`;
 
-  console.log(`Downloading ${archiveFile} ...`);
-  await follow(url, archivePath);
+  console.log(`Downloading node ${NODE_VERSION} (win-${arch}) ...`);
+  rmSync(partial, { force: true });
+  await follow(url, partial);
   process.stdout.write("\n");
 
-  rmSync(extractDir, { recursive: true, force: true });
-  mkdirSync(extractDir, { recursive: true });
-
-  console.log("Extracting ...");
-  execSync(
-    `powershell -NoProfile -Command "Expand-Archive -Force -Path '${archivePath}' -DestinationPath '${extractDir}'"`,
-    { stdio: "inherit" },
-  );
-
-  const inner = join(extractDir, archiveBase, "node.exe");
-  if (!existsSync(inner)) {
-    console.error(`Extracted binary not found at expected path: ${inner}`);
+  const size = statSync(partial).size;
+  if (size <= MIN_BYTES) {
+    rmSync(partial, { force: true });
+    console.error(`Fetched ${size} bytes from ${url}, which is not a Node binary.`);
     process.exit(1);
   }
 
-  rmSync(archivePath);
-  return { inner, extractDir };
+  if (existsSync(targetExe)) rmSync(targetExe);
+  renameSync(partial, targetExe);
+  return size;
 }
 
-const { inner, extractDir } = await fetchAndExtract();
-
-if (existsSync(targetExe)) rmSync(targetExe);
-renameSync(inner, targetExe);
-rmSync(extractDir, { recursive: true, force: true });
-
-const mb = (statSync(targetExe).size / 1024 / 1024).toFixed(1);
-console.log(`Done: ${targetExe} (${mb} MB)`);
+const bytes = await fetchRuntime();
+console.log(`Done: ${targetExe} (${(bytes / 1024 / 1024).toFixed(1)} MB)`);
