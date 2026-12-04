@@ -6143,7 +6143,8 @@ export function TitleBar({
 
   return (
     <header className="titlebar">
-      {/* left: sidebar toggle + brand */}
+      {/* left: sidebar toggle + brand. Deep, so a press on the logo or the name drags the
+          window: a bare region only drags when the marked element is itself the target. */}
       <div className="tb-left" data-tauri-drag-region="deep">
         {isMac ? (
           <div className="mac-controls" aria-label={t("app.titlebar.windowControls")}>
@@ -6421,6 +6422,8 @@ export function TabBar({
           <I.chevL size={13} />
         </button>
       ) : null}
+      {/* Bare, not deep: a tab is a div with no role or tabindex, so a deep region here
+          would start a window drag on a tab press instead of switching to that tab. */}
       <div
         className="tabbar"
         data-tauri-drag-region

@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 
 /** The window surface the frontend touches, stubbed for jsdom. */
-export function windowStub() {
+function windowStub() {
   return {
     setTitle: vi.fn(),
     onCloseRequested: vi.fn(),
