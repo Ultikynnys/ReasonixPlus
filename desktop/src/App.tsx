@@ -6305,6 +6305,26 @@ export function ribbonTabs(
   });
 }
 
+/** The furthest the tab strip can scroll, zero when every pill fits. */
+function stripScrollMax(el: HTMLElement): number {
+  return Math.max(0, el.scrollWidth - el.clientWidth);
+}
+
+/** One wheel line of travel, for line-mode delta events. */
+const WHEEL_LINE_PX = 16;
+
+/** Pixels a wheel turn moves the tab strip sideways. Horizontal gestures and
+ *  Shift+wheel are the browser's own scroll, so they yield zero and the strip
+ *  never moves twice. */
+function stripWheelStep(
+  event: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "shiftKey">,
+  page: number,
+): number {
+  if (event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return 0;
+  const unit = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? page : 1;
+  return event.deltaY * unit;
+}
+
 export function TabBar({
   tabs,
   activeId,
@@ -6340,7 +6360,7 @@ export function TabBar({
   const readEdges = useCallback(() => {
     const el = stripRef.current;
     if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
+    const max = stripScrollMax(el);
     const next = { left: el.scrollLeft > 2, right: max > 2 && el.scrollLeft < max - 2 };
     // Same-value renders must not re-trigger the effect that calls this.
     setEdges((prev) => (prev.left === next.left && prev.right === next.right ? prev : next));
@@ -6406,6 +6426,14 @@ export function TabBar({
         data-tauri-drag-region
         ref={stripRef}
         onScroll={readEdges}
+        onWheel={(e) => {
+          const el = stripRef.current;
+          if (!el) return;
+          const step = stripWheelStep(e, el.clientWidth);
+          const max = stripScrollMax(el);
+          if (step === 0 || max === 0) return;
+          el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + step));
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAnchor({ x: e.clientX, y: e.clientY });

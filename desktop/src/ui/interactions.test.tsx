@@ -285,6 +285,57 @@ describe("tab-menu", () => {
       expect(setActive).not.toHaveBeenCalled();
     });
 
+    it("scrolls the ribbon sideways on a vertical wheel", () => {
+      const { container } = render(
+        <TabBar
+          tabs={[
+            { id: "alpha-1", workspaceDir: "/project/alpha", label: "alpha" },
+            { id: "beta-1", workspaceDir: "/project/beta", label: "beta" },
+          ]}
+          activeId="alpha-1"
+          setActive={vi.fn()}
+          onClose={vi.fn()}
+          onNew={vi.fn()}
+        />,
+      );
+
+      const strip = container.querySelector<HTMLElement>(".tabbar")!;
+      Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 900 });
+      Object.defineProperty(strip, "clientWidth", { configurable: true, value: 300 });
+      let scrollLeft = 0;
+      Object.defineProperty(strip, "scrollLeft", {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (next: number) => {
+          scrollLeft = next;
+        },
+      });
+
+      fireEvent.wheel(strip, { deltaY: 120 });
+      expect(scrollLeft).toBe(120);
+
+      // The wheel stops at the last pixel the strip can actually show.
+      fireEvent.wheel(strip, { deltaY: 900 });
+      expect(scrollLeft).toBe(600);
+
+      // A horizontal gesture is the browser's own scroll, never a second move here.
+      fireEvent.wheel(strip, { deltaX: 120 });
+      expect(scrollLeft).toBe(600);
+
+      // Shift+wheel is the browser's horizontal scroll already.
+      scrollLeft = 0;
+      fireEvent.wheel(strip, { deltaY: 120, shiftKey: true });
+      expect(scrollLeft).toBe(0);
+
+      // Line and page deltas are scaled to pixels rather than taken as pixels.
+      scrollLeft = 0;
+      fireEvent.wheel(strip, { deltaY: 3, deltaMode: 1 });
+      expect(scrollLeft).toBe(48);
+      scrollLeft = 0;
+      fireEvent.wheel(strip, { deltaY: 1, deltaMode: 2 });
+      expect(scrollLeft).toBe(300);
+    });
+
     it("renders one pill per tab, titled by its session, and closes that pill", () => {
       const onClose = vi.fn();
       const { container } = render(
