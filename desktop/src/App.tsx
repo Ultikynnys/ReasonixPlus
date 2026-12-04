@@ -6093,7 +6093,7 @@ function WinClose() {
   );
 }
 
-function TitleBar({
+export function TitleBar({
   sideOn,
   ctxOn,
   onToggleSide,
@@ -6144,7 +6144,7 @@ function TitleBar({
   return (
     <header className="titlebar">
       {/* left: sidebar toggle + brand */}
-      <div className="tb-left">
+      <div className="tb-left" data-tauri-drag-region="deep">
         {isMac ? (
           <div className="mac-controls" aria-label={t("app.titlebar.windowControls")}>
             <button
@@ -6194,8 +6194,8 @@ function TitleBar({
         >
           <I.panel_l size={14} />
         </button>
-        <div className="tb-meta" data-tauri-drag-region>
-          <div className="brand" data-tauri-drag-region>
+        <div className="tb-meta">
+          <div className="brand">
             <span className="mark" />
             <span className="brand-name">Reasonix+</span>
           </div>
