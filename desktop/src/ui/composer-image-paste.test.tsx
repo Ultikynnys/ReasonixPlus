@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
 
 // vitest runs with globals:false — testing-library's auto-cleanup never
 // registers, so unmount between tests to keep queries unambiguous.
@@ -85,6 +86,48 @@ describe("Composer image paste (ChatGPT vision path)", () => {
     expect(img?.getAttribute("src")).toBe("data:image/png;base64,AA");
     fireEvent.click(container.querySelector(".composer-image-remove")!);
     expect(onRemoveImage).toHaveBeenCalledWith("img-1");
+  });
+
+  it("reveals a file-sourced attachment's folder from its chip", async () => {
+    const { container } = render(
+      <Composer
+        {...baseProps}
+        pendingImages={[
+          {
+            id: "img-1",
+            thumbnail: "http://asset.localhost/C%3A%2Fshots%2Fchart.png",
+            wire: { source: "file", path: "C:/shots/chart.png" },
+          },
+        ]}
+        onRemoveImage={vi.fn()}
+      />,
+    );
+    fireEvent.click(container.querySelector(".composer-image-reveal")!);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("reveal_in_explorer", {
+        path: "C:/shots/chart.png",
+        workspace: null,
+      }),
+    );
+  });
+
+  it("offers no reveal for a pasted image, which has no file on disk", () => {
+    const dataUrl = "data:image/png;base64,AA";
+    const { container } = render(
+      <Composer
+        {...baseProps}
+        pendingImages={[
+          {
+            id: "img-2",
+            thumbnail: dataUrl,
+            wire: { source: "clipboard", dataUrl },
+          },
+        ]}
+        onRemoveImage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector(".composer-image-reveal")).toBeNull();
+    expect(container.querySelector(".composer-image-remove")).toBeTruthy();
   });
 });
 

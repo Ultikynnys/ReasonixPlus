@@ -21,6 +21,7 @@ import {
 } from "react";
 import type React from "react";
 import type { QueuedSend } from "../App";
+import { revealInExplorer } from "../Markdown";
 import { recordFrontendFailure } from "../diagnostics";
 import { type TKey, t } from "../i18n";
 import { I } from "../icons";
@@ -1317,6 +1318,17 @@ export function Composer({
                 return (
                   <div key={im.id} className="composer-image">
                     <img src={im.thumbnail} alt="" />
+                    {wire?.source === "file" ? (
+                      <button
+                        type="button"
+                        className="composer-image-reveal"
+                        title={t("fileMenu.showInExplorer")}
+                        aria-label={t("fileMenu.showInExplorer")}
+                        onClick={() => void revealInExplorer(wire.path)}
+                      >
+                        <I.folder size={11} />
+                      </button>
+                    ) : null}
                     {onRemoveImage ? (
                       <button
                         type="button"
