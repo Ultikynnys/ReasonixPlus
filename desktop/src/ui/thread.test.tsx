@@ -584,7 +584,7 @@ describe("AssistantMsg - presented files", () => {
     );
   });
 
-  it("renders arbitrary files and invokes copy-file and save-as actions", async () => {
+  it("renders arbitrary files and invokes the reveal, copy-file and save-as actions", async () => {
     const { container } = render(
       <AssistantMsg
         segments={[segment]}
@@ -598,6 +598,13 @@ describe("AssistantMsg - presented files", () => {
     );
     expect(container.querySelector(".presented-file-name")?.textContent).toBe("report.bin");
     expect(screen.getByText("2.0 KB")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show in file explorer" }));
+    await waitFor(() =>
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("reveal_in_explorer", {
+        path: "C:/repo/assets/report.bin",
+        workspace: null,
+      }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Copy file" }));
     await waitFor(() =>
       expect(vi.mocked(invoke)).toHaveBeenCalledWith("copy_file_to_clipboard", {
@@ -616,7 +623,7 @@ describe("AssistantMsg - presented files", () => {
     );
   });
 
-  it("renders inline audio playback and an adjustable volume control", () => {
+  it("renders inline audio playback, a volume control and the explorer reveal", () => {
     const audio = {
       ...segment,
       result: JSON.stringify({
@@ -656,6 +663,11 @@ describe("AssistantMsg - presented files", () => {
     fireEvent.change(volume, { target: { value: "0.35" } });
     expect(volume.value).toBe("0.35");
     expect(player?.volume).toBe(0.35);
+    fireEvent.click(screen.getByRole("button", { name: "Show in file explorer" }));
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("reveal_in_explorer", {
+      path: "C:/repo/voice sample.mp3",
+      workspace: null,
+    });
   });
 
   it("offers only one copy action for images and copies their pixels", async () => {

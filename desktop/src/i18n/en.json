@@ -1166,6 +1166,7 @@
     "fileSaveFailed": "Could not save this file.",
     "openFile": "Open with…",
     "fileOpenFailed": "Could not open this file.",
+    "fileRevealFailed": "Could not open the file's folder.",
     "previousPage": "Previous page",
     "nextPage": "Next page",
     "viewImage": "View image",

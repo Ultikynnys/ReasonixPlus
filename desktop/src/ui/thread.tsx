@@ -15,7 +15,7 @@ import type {
   PendingConfirm,
   PendingRevision,
 } from "../App";
-import { InlineMarkdown, Markdown } from "../Markdown";
+import { InlineMarkdown, Markdown, revealInExplorer } from "../Markdown";
 import { t, useLang } from "../i18n";
 import { I } from "../icons";
 import type { JobInfo } from "../protocol";
@@ -328,6 +328,15 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
         <span className="presented-file-size">{formatBytes(file.size)}</span>
       </div>
       <div className="presented-file-actions">
+        <button
+          type="button"
+          className="mini-btn"
+          onClick={() => {
+            void revealInExplorer(file.path).catch(() => setMessage(t("thread.fileRevealFailed")));
+          }}
+        >
+          {t("fileMenu.showInExplorer")}
+        </button>
         <button
           type="button"
           className="mini-btn"
