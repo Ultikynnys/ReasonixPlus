@@ -4793,30 +4793,10 @@ html[data-platform="macos"] .startup-loading-overlay {
   border: 1px solid var(--border);
   background: var(--card);
 }
-.composer-image-remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--border-strong);
-  background: var(--card);
-  color: var(--fg-2);
-  cursor: pointer;
-}
-.composer-image-remove:hover {
-  color: var(--fg);
-  border-color: var(--accent);
-}
-/* Opposite corner from the remove button, so a chip with both never overlaps. */
+.composer-image-remove,
 .composer-image-reveal {
   position: absolute;
   top: -6px;
-  left: -6px;
   display: grid;
   place-items: center;
   width: 18px;
@@ -4828,6 +4808,14 @@ html[data-platform="macos"] .startup-loading-overlay {
   color: var(--fg-2);
   cursor: pointer;
 }
+.composer-image-remove {
+  right: -6px;
+}
+/* Opposite corner from the remove button, so a chip with both never overlaps. */
+.composer-image-reveal {
+  left: -6px;
+}
+.composer-image-remove:hover,
 .composer-image-reveal:hover {
   color: var(--fg);
   border-color: var(--accent);

@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cssRule } from "../../../tests/support/css.js";
 import type { SessionInfo } from "../App";
 import { Sidebar } from "./sidebar";
 
@@ -39,35 +38,20 @@ function renderSidebar(rates?: Map<string, number>) {
   );
 }
 
-/** The declarations of one rule, read from the sheet the app ships. */
-function declarations(css: string, selector: string): string {
-  const quoted = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const rule = new RegExp(`${quoted}\\s*\\{([^}]*)\\}`).exec(css);
-  expect(rule, `styles.css has no rule for ${selector}`).not.toBeNull();
-  return rule?.[1] ?? "";
-}
-
-function stylesheet(): string {
-  const testPath = expect.getState().testPath;
-  expect(testPath, "vitest must report the running test file").toBeTruthy();
-  return readFileSync(resolve(dirname(testPath ?? ""), "../styles.css"), "utf8");
-}
-
 describe("session row height", () => {
   it("keeps the meta strip on one line, whatever the live rate adds to it", () => {
     // A wrapped strip is what made the row two rows tall and the list jump while a
     // session streamed, so the line is pinned and its parts ellipsize instead.
-    const css = stylesheet();
-    const meta = declarations(css, ".list-row .body .meta");
+    const meta = cssRule(".list-row .body .meta");
     expect(meta).toMatch(/white-space:\s*nowrap/);
     expect(meta).toMatch(/overflow:\s*hidden/);
 
-    const text = declarations(css, ".list-row .body .meta > span:not(.sep):not(.rate)");
+    const text = cssRule(".list-row .body .meta > span:not(.sep):not(.rate)");
     expect(text).toMatch(/min-width:\s*0/);
     expect(text).toMatch(/text-overflow:\s*ellipsis/);
 
     // The figure keeps its width, so it is never the part that gives way.
-    expect(declarations(css, ".list-row .body .meta .rate")).toMatch(/flex-shrink:\s*0/);
+    expect(cssRule(".list-row .body .meta .rate")).toMatch(/flex-shrink:\s*0/);
   });
 
   it("keeps the rate inside that strip rather than adding a line to the row", () => {

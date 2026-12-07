@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openPath } from "@tauri-apps/plugin-opener";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -128,6 +129,31 @@ describe("Composer image paste (ChatGPT vision path)", () => {
     );
     expect(container.querySelector(".composer-image-reveal")).toBeNull();
     expect(container.querySelector(".composer-image-remove")).toBeTruthy();
+  });
+
+  it("records a reveal the OS refused instead of leaving an unhandled rejection", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("no shell"));
+    vi.mocked(openPath).mockRejectedValue(new Error("no opener"));
+    const { container } = render(
+      <Composer
+        {...baseProps}
+        pendingImages={[
+          {
+            id: "img-3",
+            thumbnail: "http://asset.localhost/C%3A%2Fshots%2Fchart.png",
+            wire: { source: "file", path: "C:/shots/chart.png" },
+          },
+        ]}
+        onRemoveImage={vi.fn()}
+      />,
+    );
+    fireEvent.click(container.querySelector(".composer-image-reveal")!);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "record_frontend_diagnostic",
+        expect.objectContaining({ event: "frontend.reveal_failed" }),
+      ),
+    );
   });
 });
 

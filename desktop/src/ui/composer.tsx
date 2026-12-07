@@ -1324,7 +1324,13 @@ export function Composer({
                         className="composer-image-reveal"
                         title={t("fileMenu.showInExplorer")}
                         aria-label={t("fileMenu.showInExplorer")}
-                        onClick={() => void revealInExplorer(wire.path)}
+                        onClick={() => {
+                          void revealInExplorer(wire.path).catch((err) =>
+                            recordFrontendFailure("frontend.reveal_failed", err, {
+                              path: wire.path,
+                            }),
+                          );
+                        }}
                       >
                         <I.folder size={11} />
                       </button>

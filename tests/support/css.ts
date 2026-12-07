@@ -2,11 +2,12 @@
 // stylesheet: read `desktop/src/styles.css` and match a rule's declarations.
 // Shared by the MCP / models / composer / card-head layout tests.
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
-/** Source text of a repo file, resolved from this module rather than the cwd. */
+/** Source text of a repo file. Tests run from the repo root, which a jsdom
+ *  environment keeps where its module URL does not resolve to the repo. */
 export function sourceFile(relPath: string): string {
-  return readFileSync(fileURLToPath(new URL(`../../${relPath}`, import.meta.url)), "utf8");
+  return readFileSync(resolve(process.cwd(), relPath), "utf8");
 }
 
 export const stylesCss = sourceFile("desktop/src/styles.css");
