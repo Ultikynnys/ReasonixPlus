@@ -22,6 +22,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { CodeView } from "./CodeView";
 import { t, useLang } from "./i18n";
+import type { Theme } from "./theme";
 
 /** Reveal a file or directory in the OS file explorer: a file opens its
  *  parent folder with the item selected, a directory opens itself. The
@@ -329,6 +330,9 @@ type MarkdownPlugins = ComponentProps<typeof ReactMarkdown>;
 const REMARK_PLUGINS: MarkdownPlugins["remarkPlugins"] = [remarkGfm, remarkBreaks, remarkMath];
 const REHYPE_PLUGINS: MarkdownPlugins["rehypePlugins"] = [[rehypeKatex, { throwOnError: false }]];
 
+/** Theme forced on code blocks by a surface whose own frame carries another mode. */
+const CodeThemeContext = createContext<Theme | undefined>(undefined);
+
 /** Block-level element overrides shared by every markdown surface. Hoisted so its
  *  identity is stable: an inline literal would force react-markdown to rebuild its
  *  tree every time the card re-renders. */
@@ -357,19 +361,28 @@ const MARKDOWN_COMPONENTS: MarkdownPlugins["components"] = {
 
 /** Block markdown: the shared renderer for agent-authored prose anywhere in the
  *  transcript or a card body (assistant text, plan / checkpoint / revision /
- *  email bodies, subagent results). Memoized on `source` alone, so a mounted
+ *  email bodies, subagent results). Memoized on its props, so a mounted
  *  transcript never re-parses; a REMOUNT does re-parse, which is why the app keeps
  *  the previously visible tab's transcript mounted rather than unmounting it. */
-export const Markdown = memo(function Markdown({ source }: { source: string }) {
+export const Markdown = memo(function Markdown({
+  source,
+  codeTheme,
+}: {
+  source: string;
+  /** Overrides the code-block theme for a document frame rendered in its own mode. */
+  codeTheme?: Theme;
+}) {
   return (
     <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-      >
-        {normalizeMathDelimiters(source)}
-      </ReactMarkdown>
+      <CodeThemeContext.Provider value={codeTheme}>
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+        >
+          {normalizeMathDelimiters(source)}
+        </ReactMarkdown>
+      </CodeThemeContext.Provider>
     </div>
   );
 });
@@ -489,6 +502,7 @@ function flattenChildText(node: ReactNode): string {
 
 function CodeBlock({ lang, text }: { lang: string; text: string }): ReactNode {
   useLang();
+  const theme = useContext(CodeThemeContext);
   const [copied, setCopied] = useState(false);
   const onCopy = async () => {
     try {
@@ -509,7 +523,7 @@ function CodeBlock({ lang, text }: { lang: string; text: string }): ReactNode {
           </button>
         </span>
       </div>
-      <CodeView text={text} lang={lang} />
+      <CodeView text={text} lang={lang} theme={theme} />
     </div>
   );
 }

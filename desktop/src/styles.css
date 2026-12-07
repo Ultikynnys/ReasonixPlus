@@ -2338,6 +2338,7 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--card);
+  --preview-max-height: 360px;
 }
 .presented-file-audio {
   grid-column: 1 / -1;
@@ -2433,7 +2434,7 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
 .presented-file-preview {
   grid-column: 1 / -1;
   max-width: min(100%, 520px);
-  max-height: 360px;
+  max-height: var(--preview-max-height);
   object-fit: contain;
   border-radius: 5px;
 }
@@ -2454,7 +2455,8 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-.image-viewer {
+.image-viewer,
+.doc-viewer {
   width: calc(100vw - 48px);
   height: calc(100vh - 48px);
   max-width: none;
@@ -2466,14 +2468,17 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   background: var(--bg);
   overflow: hidden;
 }
-.image-viewer[open] {
+.image-viewer[open],
+.doc-viewer[open] {
   display: flex;
   flex-direction: column;
 }
-.image-viewer::backdrop {
+.image-viewer::backdrop,
+.doc-viewer::backdrop {
   background: rgb(0 0 0 / 80%);
 }
-.image-viewer-name {
+.image-viewer-name,
+.doc-viewer-name {
   margin-right: auto;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2570,13 +2575,59 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   min-width: 0;
 }
 .presented-file-text pre {
-  max-height: 360px;
+  max-height: var(--preview-max-height);
   margin: 0;
   padding: 12px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: 12px / 1.5 var(--font-mono);
+}
+/* A presented markdown file reads as a document: formatted text on a page whose
+ * own controls set its mode, and that same page again in a fullscreen viewer. */
+.presented-markdown-wrap {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.presented-markdown-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+.presented-markdown-bar .mini-btn {
+  gap: 5px;
+}
+.presented-markdown {
+  max-height: var(--preview-max-height);
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.doc-viewer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.doc-viewer-body .presented-markdown {
+  min-height: 100%;
+  max-width: 900px;
+  max-height: none;
+  margin: 0 auto;
+  padding: 24px 28px;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  font-size: var(--fs-14);
 }
 .presented-file-actions {
   display: flex;

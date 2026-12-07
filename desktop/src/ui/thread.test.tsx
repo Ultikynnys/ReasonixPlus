@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
@@ -493,6 +493,26 @@ describe("user-input cards render agent markdown", () => {
 
 describe("AssistantMsg - presented files", () => {
   const noop = () => {};
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.removeAttribute("open");
+    };
+  });
+  const stubTextFile = (content: string) => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(content) })
+      .mockResolvedValueOnce({ done: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read, cancel }) } }),
+    );
+    return { read, cancel };
+  };
   const renderFile = (name: string) =>
     render(
       <AssistantMsg
@@ -551,20 +571,51 @@ describe("AssistantMsg - presented files", () => {
   });
 
   it("renders HTML as inert text and bounds the preview to 64 KiB", async () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    const content = `<script>alert('unsafe')</script>${"x".repeat(70000)}`;
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(content) });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read, cancel }) } }),
-    );
+    const { cancel } = stubTextFile(`<script>alert('unsafe')</script>${"x".repeat(70000)}`);
     const { container } = renderFile("example.html");
     await waitFor(() => expect(container.querySelector("pre")?.textContent?.length).toBe(65536));
     expect(container.querySelector("script")).toBeNull();
     expect(screen.getByText(/Preview limited/)).toBeTruthy();
     expect(cancel).toHaveBeenCalled();
+  });
+
+  it.each(["brief.md", "notes.mdx", "guide.markdown"])(
+    "renders %s as formatted text instead of its source",
+    async (name) => {
+      stubTextFile("# OptoFidelity\n\n**bold** answer\n");
+      const { container } = renderFile(name);
+      await waitFor(() =>
+        expect(container.querySelector(".presented-markdown h1")?.textContent).toBe("OptoFidelity"),
+      );
+      expect(container.querySelector(".presented-markdown strong")?.textContent).toBe("bold");
+      expect(container.querySelector(".presented-markdown pre")).toBeNull();
+    },
+  );
+
+  it("follows the app theme until a page theme is chosen, then opens fullscreen", async () => {
+    document.documentElement.dataset.theme = "dark";
+    stubTextFile("# OptoFidelity\n\nbody\n");
+    const { container } = renderFile("brief.md");
+    await waitFor(() =>
+      expect(container.querySelector(".presented-markdown h1")?.textContent).toBe("OptoFidelity"),
+    );
+    const page = container.querySelector(".presented-markdown");
+    expect(page?.getAttribute("data-theme")).toBe("dark");
+
+    document.documentElement.dataset.theme = "light";
+    await waitFor(() => expect(page?.getAttribute("data-theme")).toBe("light"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Dark mode" }));
+    expect(page?.getAttribute("data-theme")).toBe("dark");
+    expect(screen.getByRole("button", { name: "Light mode" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Fullscreen" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("data-theme")).toBe("dark");
+    expect(dialog.querySelector(".presented-markdown h1")?.textContent).toBe("OptoFidelity");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Exit fullscreen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    document.documentElement.dataset.theme = "dark";
   });
 
   it("reports failed text requests", async () => {

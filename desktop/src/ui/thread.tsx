@@ -8,6 +8,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Copy, Pause, Play, Volume2 } from "lucide-react";
 import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   ActivePlan,
   AssistantSegment,
@@ -19,6 +20,8 @@ import { InlineMarkdown, Markdown, revealInExplorer } from "../Markdown";
 import { t, useLang } from "../i18n";
 import { I } from "../icons";
 import type { JobInfo } from "../protocol";
+import { THEME, type Theme } from "../theme";
+import { useThemeMode } from "../theme-mode";
 import { useAutoApproveCountdown } from "./auto-countdown";
 import {
   AssistantText,
@@ -70,16 +73,32 @@ function parsePresentedFile(result: string): PresentedFile | null {
 }
 
 const TEXT_PREVIEW_LIMIT = 64 * 1024;
+const MARKDOWN_FILE_RE = /\.(?:md|markdown|mdx)$/i;
 
-function PresentedTextPreview({ src }: { src: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [truncated, setTruncated] = useState(false);
+type FileText = { text: string | null; failed: boolean; truncated: boolean };
+
+const PREVIEW_STATUS = {
+  failed: "thread.previewFailed",
+  loading: "thread.previewLoading",
+  truncated: "thread.previewTruncated",
+} as const;
+
+/** Shared status line for every preview: failed read, pending read, or truncation note. */
+function PreviewStatus({ kind }: { kind: keyof typeof PREVIEW_STATUS }) {
+  useLang();
+  return (
+    <output className="presented-file-status" role={kind === "failed" ? "alert" : undefined}>
+      {t(PREVIEW_STATUS[kind])}
+    </output>
+  );
+}
+
+/** Read a file's head for an inline preview, bounded by {@link TEXT_PREVIEW_LIMIT}. */
+function useFileText(src: string): FileText {
+  const [file, setFile] = useState<FileText>({ text: null, failed: false, truncated: false });
   useEffect(() => {
     const controller = new AbortController();
-    setText(null);
-    setFailed(false);
-    setTruncated(false);
+    setFile({ text: null, failed: false, truncated: false });
     void (async () => {
       try {
         const response = await fetch(src, { signal: controller.signal });
@@ -105,29 +124,158 @@ function PresentedTextPreview({ src }: { src: string }) {
         } finally {
           await reader.cancel();
         }
-        if (!controller.signal.aborted) {
-          setText(content);
-          setTruncated(clipped);
-        }
+        if (!controller.signal.aborted)
+          setFile({ text: content, failed: false, truncated: clipped });
       } catch {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) setFile({ text: null, failed: true, truncated: false });
       }
     })();
     return () => controller.abort();
   }, [src]);
-  if (failed)
-    return (
-      <output className="presented-file-status" role="alert">
-        {t("thread.previewFailed")}
-      </output>
-    );
-  if (text === null)
-    return <output className="presented-file-status">{t("thread.previewLoading")}</output>;
+  return file;
+}
+
+function PresentedTextPreview({ src }: { src: string }) {
+  const { text, failed, truncated } = useFileText(src);
+  if (failed) return <PreviewStatus kind="failed" />;
+  if (text === null) return <PreviewStatus kind="loading" />;
   return (
     <div className="presented-file-text">
       <pre>{text}</pre>
-      {truncated ? (
-        <output className="presented-file-status">{t("thread.previewTruncated")}</output>
+      {truncated ? <PreviewStatus kind="truncated" /> : null}
+    </div>
+  );
+}
+
+/** The page a markdown file renders on. The frame carries its own `data-theme`, so a
+ *  document can sit in a different mode than the app around it. */
+function MarkdownPage({
+  text,
+  mode,
+  truncated,
+}: { text: string | null; mode: Theme; truncated: boolean }) {
+  if (text === null) return <PreviewStatus kind="loading" />;
+  return (
+    <div className="presented-markdown" data-theme={mode}>
+      <Markdown source={text} codeTheme={mode} />
+      {truncated ? <PreviewStatus kind="truncated" /> : null}
+    </div>
+  );
+}
+
+/** Flips the document frame between the light and dark page, labelled with the
+ *  mode the click switches to. */
+function DocModeButton({ mode, onToggle }: { mode: Theme; onToggle: () => void }) {
+  useLang();
+  const next = mode === THEME.DARK ? THEME.LIGHT : THEME.DARK;
+  const label = t(next === THEME.LIGHT ? "thread.lightMode" : "thread.darkMode");
+  return (
+    <button type="button" className="mini-btn" title={label} onClick={onToggle}>
+      {next === THEME.LIGHT ? <I.sun size={11} /> : <I.moon size={11} />}
+      {label}
+    </button>
+  );
+}
+
+function MarkdownViewer({
+  name,
+  text,
+  truncated,
+  mode,
+  onToggleMode,
+  onClose,
+}: {
+  name: string;
+  text: string | null;
+  truncated: boolean;
+  mode: Theme;
+  onToggleMode: () => void;
+  onClose: () => void;
+}) {
+  useLang();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const exit = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+    exit.current?.focus();
+    return () => dialog.current?.close();
+  }, []);
+  const close = () => {
+    dialog.current?.close();
+    onClose();
+  };
+  return createPortal(
+    // biome-ignore lint/a11y/useKeyWithClickEvents: a backdrop click needs a pointer; Escape closes via onCancel.
+    <dialog
+      ref={dialog}
+      className="doc-viewer"
+      data-theme={mode}
+      aria-label={name}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div className="preview-toolbar">
+        <span className="doc-viewer-name" title={name}>
+          {name}
+        </span>
+        <DocModeButton mode={mode} onToggle={onToggleMode} />
+        <button ref={exit} type="button" onClick={close}>
+          {t("thread.exitFullscreen")}
+        </button>
+      </div>
+      <div className="doc-viewer-body">
+        <MarkdownPage text={text} mode={mode} truncated={truncated} />
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+
+/** A markdown file reads as a document: formatted instead of its source, on a page that
+ *  follows the app theme until the toggle pins it, and again in a fullscreen viewer. */
+function PresentedMarkdownPreview({ src, name }: { src: string; name: string }) {
+  useLang();
+  const { text, failed, truncated } = useFileText(src);
+  const appMode = useThemeMode();
+  const [chosen, setChosen] = useState<Theme | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const mode = chosen ?? appMode;
+  const toggleMode = () => setChosen(mode === THEME.DARK ? THEME.LIGHT : THEME.DARK);
+  if (failed) return <PreviewStatus kind="failed" />;
+  return (
+    <div className="presented-markdown-wrap">
+      <div className="presented-markdown-bar">
+        <DocModeButton mode={mode} onToggle={toggleMode} />
+        <button
+          ref={trigger}
+          type="button"
+          className="mini-btn"
+          title={t("thread.fullscreen")}
+          onClick={() => setFullscreen(true)}
+        >
+          <I.expand size={11} />
+          {t("thread.fullscreen")}
+        </button>
+      </div>
+      <MarkdownPage text={text} mode={mode} truncated={truncated} />
+      {fullscreen ? (
+        <MarkdownViewer
+          name={name}
+          text={text}
+          truncated={truncated}
+          mode={mode}
+          onToggleMode={toggleMode}
+          onClose={() => {
+            setFullscreen(false);
+            trigger.current?.focus();
+          }}
+        />
       ) : null}
     </div>
   );
@@ -245,8 +393,10 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
   const isAudio = /\.(?:aac|flac|m4a|mp3|oga|ogg|opus|wav|weba)$/i.test(file.name);
   const isVideo = /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(file.name);
   const isPdf = /\.pdf$/i.test(file.name);
+  const isMarkdown = MARKDOWN_FILE_RE.test(file.name);
   const isText =
-    /\.(?:txt|md|mdx|csv|tsv|json|jsonl|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|rs|go|java|c|h|cpp|hpp|sh|ps1|sql|log|ini|cfg)$/i.test(
+    !isMarkdown &&
+    /\.(?:txt|csv|tsv|json|jsonl|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|rs|go|java|c|h|cpp|hpp|sh|ps1|sql|log|ini|cfg)$/i.test(
       file.name,
     );
   useEffect(() => setPreviewFailed(false), [src]);
@@ -312,13 +462,10 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
         />
       ) : null}
       {isPdf ? <PdfPreview src={src} name={file.name} /> : null}
+      {isMarkdown ? <PresentedMarkdownPreview src={src} name={file.name} /> : null}
       {isText ? <PresentedTextPreview src={src} /> : null}
-      {previewFailed ? (
-        <output className="presented-file-status" role="alert">
-          {t("thread.previewFailed")}
-        </output>
-      ) : null}
-      {!isImage && !isAudio && !isVideo && !isPdf && !isText ? (
+      {previewFailed ? <PreviewStatus kind="failed" /> : null}
+      {!isImage && !isAudio && !isVideo && !isPdf && !isText && !isMarkdown ? (
         <output className="presented-file-status">{t("thread.previewUnsupported")}</output>
       ) : null}
       <div className="presented-file-info">

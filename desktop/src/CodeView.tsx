@@ -1,5 +1,6 @@
 import { Highlight, type PrismTheme } from "prism-react-renderer";
-import { useSyncExternalStore } from "react";
+import type { Theme } from "./theme";
+import { useThemeMode } from "./theme-mode";
 
 const DARK_THEME: PrismTheme = {
   plain: { color: "#dde1ea", backgroundColor: "transparent" },
@@ -57,53 +58,25 @@ const LIGHT_THEME: PrismTheme = {
   ],
 };
 
-/** One theme watcher for the whole app: every code block reads this store instead
- *  of each mounting its own MutationObserver on <html>. */
-const themeListeners = new Set<() => void>();
-let themeObserver: MutationObserver | null = null;
-
-const currentTheme = (): "dark" | "light" =>
-  document.documentElement.dataset.theme === "light" ? "light" : "dark";
-
-function subscribeTheme(listener: () => void): () => void {
-  themeListeners.add(listener);
-  if (themeObserver === null && typeof MutationObserver !== "undefined") {
-    themeObserver = new MutationObserver(() => {
-      for (const notify of themeListeners) notify();
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-  }
-  return () => {
-    themeListeners.delete(listener);
-    if (themeListeners.size === 0 && themeObserver !== null) {
-      themeObserver.disconnect();
-      themeObserver = null;
-    }
-  };
-}
-
-function usePrismTheme(): PrismTheme {
-  const theme = useSyncExternalStore(subscribeTheme, currentTheme, currentTheme);
-  return theme === "dark" ? DARK_THEME : LIGHT_THEME;
-}
+const PRISM_THEMES: Record<Theme, PrismTheme> = { dark: DARK_THEME, light: LIGHT_THEME };
 
 export function CodeView({
   text,
   lang,
   startLine = 1,
   showLineNumbers = true,
+  theme,
 }: {
   text: string;
   lang: string;
   startLine?: number;
   showLineNumbers?: boolean;
+  /** Overrides the app theme, for a surface whose own frame carries another mode. */
+  theme?: Theme;
 }) {
-  const theme = usePrismTheme();
+  const appTheme = useThemeMode();
   return (
-    <Highlight theme={theme} code={text} language={lang}>
+    <Highlight theme={PRISM_THEMES[theme ?? appTheme]} code={text} language={lang}>
       {({ className, tokens, getLineProps, getTokenProps }) => (
         <pre className={`codeview ${className}`}>
           {tokens.map((line, i) => (

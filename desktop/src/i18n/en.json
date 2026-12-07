@@ -1178,7 +1178,11 @@
     "previewLoading": "Loading preview…",
     "previewFailed": "Preview could not be loaded. The file may be missing or its format unsupported. Use Open with or Save as to view it externally.",
     "previewUnsupported": "No inline preview for this format. Use Open with or Save as.",
-    "previewTruncated": "Preview limited to the first 64 KiB. Save or open the file to see the rest."
+    "previewTruncated": "Preview limited to the first 64 KiB. Save or open the file to see the rest.",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit fullscreen",
+    "lightMode": "Light mode",
+    "darkMode": "Dark mode"
   },
   "live": {
     "reasoning": "live · reasoning",
