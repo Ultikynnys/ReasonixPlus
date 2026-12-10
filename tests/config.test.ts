@@ -4,12 +4,15 @@ import { join } from "node:path";
 import { providerDeclared, searchEngineDeclared } from "@reasonix/core-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
   DEFAULT_AUTO_COMPACT_TRIGGER,
   DEFAULT_DUPLICATE_SESSION_TOKENS,
   DEFAULT_MODEL,
   type DesktopOpenTab,
   GEMINI_MODELS,
+  MAX_ADVERSARIAL_REVIEW_ROUNDS,
   MAX_AUTO_COMPACT_TRIGGER,
+  MIN_ADVERSARIAL_REVIEW_ROUNDS,
   MIN_AUTO_COMPACT_TRIGGER,
   SUPPORTED_MODELS,
   addGlobalPathAllowed,
@@ -17,6 +20,7 @@ import {
   addProjectPathAllowed,
   addProjectShellAllowed,
   anyProviderConfigured,
+  clampAdversarialReviewRounds,
   clearAntigravityOAuth,
   clearGlobalPathAllowed,
   clearGlobalShellAllowed,
@@ -27,6 +31,8 @@ import {
   editModeHintShown,
   isKnownModelId,
   isPlausibleKey,
+  loadAdversarialReviewEnabled,
+  loadAdversarialReviewRounds,
   loadAllPathAllowed,
   loadAllShellAllowed,
   loadApiKey,
@@ -77,6 +83,8 @@ import {
   removeProjectShellAllowed,
   removeRecentWorkspace,
   resolveThemePreference,
+  saveAdversarialReviewEnabled,
+  saveAdversarialReviewRounds,
   saveAntigravityOAuth,
   saveApiKey,
   saveAutoCompact,
@@ -1368,6 +1376,50 @@ describe("config", () => {
     writeConfig({ autoCompact: "yes" } as any, path);
     expect(readConfig(path).autoCompact).toBeUndefined();
     expect(loadAutoCompact(path)).toBe(true);
+  });
+
+  it("adversarialReview defaults off and persists either state", () => {
+    expect(loadAdversarialReviewEnabled(path)).toBe(false);
+
+    saveAdversarialReviewEnabled(true, path);
+    expect(loadAdversarialReviewEnabled(path)).toBe(true);
+    expect(readConfig(path).adversarialReview).toBe(true);
+
+    saveAdversarialReviewEnabled(false, path);
+    expect(loadAdversarialReviewEnabled(path)).toBe(false);
+  });
+
+  it("adversarialReview sanitizes non-boolean values to absent", () => {
+    writeConfig({ adversarialReview: "yes" } as any, path);
+    expect(readConfig(path).adversarialReview).toBeUndefined();
+    expect(loadAdversarialReviewEnabled(path)).toBe(false);
+  });
+
+  it("adversarialReviewRounds defaults to 2 and clamps out-of-range values", () => {
+    expect(loadAdversarialReviewRounds(path)).toBe(DEFAULT_ADVERSARIAL_REVIEW_ROUNDS);
+
+    saveAdversarialReviewRounds(3, path);
+    expect(loadAdversarialReviewRounds(path)).toBe(3);
+    expect(readConfig(path).adversarialReviewRounds).toBe(3);
+
+    saveAdversarialReviewRounds(MIN_ADVERSARIAL_REVIEW_ROUNDS - 1, path);
+    expect(loadAdversarialReviewRounds(path)).toBe(MIN_ADVERSARIAL_REVIEW_ROUNDS);
+
+    saveAdversarialReviewRounds(MAX_ADVERSARIAL_REVIEW_ROUNDS + 1, path);
+    expect(loadAdversarialReviewRounds(path)).toBe(MAX_ADVERSARIAL_REVIEW_ROUNDS);
+
+    saveAdversarialReviewRounds(null, path);
+    expect(readConfig(path).adversarialReviewRounds).toBeUndefined();
+    expect(loadAdversarialReviewRounds(path)).toBe(DEFAULT_ADVERSARIAL_REVIEW_ROUNDS);
+  });
+
+  it("adversarialReviewRounds rounds fractional values and sanitizes non-numbers", () => {
+    expect(clampAdversarialReviewRounds(2.6)).toBe(3);
+    expect(clampAdversarialReviewRounds(Number.NaN)).toBe(DEFAULT_ADVERSARIAL_REVIEW_ROUNDS);
+
+    writeConfig({ adversarialReviewRounds: "lots" } as any, path);
+    expect(readConfig(path).adversarialReviewRounds).toBeUndefined();
+    expect(loadAdversarialReviewRounds(path)).toBe(DEFAULT_ADVERSARIAL_REVIEW_ROUNDS);
   });
 
   it("autoCompactTrigger defaults to 0.8 and clamps out-of-range values", () => {

@@ -264,7 +264,7 @@ export function resolveSubagentModel(primary?: string, configPath?: string): str
  *  reasons at the same depth as the chat that spawned it. */
 const DEFAULT_SUBAGENT_EFFORT: ReasoningEffort = "high";
 
-const SUBAGENT_TOOL_NAME = "spawn_subagent";
+export const SUBAGENT_TOOL_NAME = "spawn_subagent";
 /** Delegation entry points are excluded → depth=1 hard cap; every plan tool is excluded
  *  too, ungated ones included: a child that can read the parent's plan will work a task
  *  nobody delegated to it, and a plan picker must never surface mid-parent-turn. */

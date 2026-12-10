@@ -46,6 +46,10 @@ export type {
   LoopAbortOptions,
   LoopEvent,
   EventRole,
+  PostTurnReviewCard,
+  PostTurnReviewContext,
+  PostTurnReviewHandler,
+  PostTurnReviewResult,
   ReconfigurableOptions,
 } from "./loop.js";
 

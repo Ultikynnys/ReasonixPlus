@@ -28,6 +28,7 @@ import {
   parseEditResult,
   parseSubagentResult,
   runDid,
+  subagentCallDetails,
   subagentDispatchMode,
   subagentTools,
   toolArgSummary,
@@ -1818,5 +1819,36 @@ describe("long card bodies share the row window", () => {
     const runs = Array.from({ length: 8 }, (_, i) => ({ ...run, runId: `run-${i}` }));
     const { container } = render(wrap(<SubagentCard name="explore" runs={runs} />));
     expect(container.querySelectorAll(".sub-row")).toHaveLength(8);
+  });
+});
+
+describe("synthetic subagent labels", () => {
+  it("reads an explicit skill label without changing ordinary spawns", () => {
+    expect(
+      subagentCallDetails(
+        "spawn_subagent",
+        JSON.stringify({ task: "review the work", skill: "adversarial review" }),
+      ).skillName,
+    ).toBe("adversarial review");
+    expect(
+      subagentCallDetails("spawn_subagent", JSON.stringify({ task: "review the work" })).skillName,
+    ).toBe("spawn_subagent");
+  });
+});
+
+describe("subagent card verdict", () => {
+  it("trusts a structured success even when the answer mentions errors", () => {
+    render(
+      wrap(
+        <SubagentCard
+          name="spawn_subagent"
+          runs={[]}
+          ok={false}
+          result={JSON.stringify({ success: true, output: "No errors found." })}
+        />,
+      ),
+    );
+    expect(screen.getAllByText("Done").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Failed")).toBeNull();
   });
 });

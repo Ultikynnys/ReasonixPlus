@@ -26,6 +26,8 @@ import type {
   UserMessageEvent,
 } from "./events.js";
 
+import { structuredToolSuccess } from "./tool-result.js";
+
 export interface EventizeContext {
   model: string;
   prefixHash: string;
@@ -279,6 +281,26 @@ export class Eventizer {
       name,
       args: redactEventValue(args),
     };
+  }
+
+  /** Side-channel card announcement for work the turn stream does not own (a host
+   *  review subagent): pair with emitToolIntent and emitToolResult. */
+  emitToolPreparing(turn: number, callId: string, name: string): ToolPreparingEvent {
+    return this.toolPreparingEvent(turn, callId, name);
+  }
+
+  emitToolIntent(turn: number, callId: string, name: string, args: string): ToolIntentEvent {
+    return this.toolIntentEvent(turn, callId, name, args);
+  }
+
+  emitToolResult(
+    turn: number,
+    callId: string,
+    ok: boolean,
+    output: string,
+    durationMs: number,
+  ): ToolResultEvent {
+    return this.toolResultEvent(turn, callId, ok, output, durationMs);
   }
 
   /** Transient stdout/stderr of a blocking shell call, forwarded while the
@@ -552,6 +574,8 @@ export class Eventizer {
 
 function looksLikeToolError(content: string, _toolName: string | undefined): boolean {
   if (!content) return false;
+  const success = structuredToolSuccess(content);
+  if (success !== undefined) return !success;
   if (content.startsWith("ERROR:")) return true;
   if (content.startsWith("[hook block]")) return true;
   if (/^\{"error"\s*:/.test(content)) return true;

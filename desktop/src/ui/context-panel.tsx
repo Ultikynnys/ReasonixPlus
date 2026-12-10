@@ -1,9 +1,13 @@
 import {
   type CtxMemoryTokens,
+  DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
+  MAX_ADVERSARIAL_REVIEW_ROUNDS,
+  MIN_ADVERSARIAL_REVIEW_ROUNDS,
   type MemoryWriteOptions,
   type PlanDetail,
   type PlanHistoryItem,
   type RuleRecord,
+  clampAdversarialReviewRounds,
   groupSkills,
   isWorkingPlanStatus,
   mcpServerLabel,
@@ -1565,6 +1569,20 @@ function CtxParameters({
     onSaveSettings?.({ duplicateSessionTokens: next });
   };
 
+  // Shared with the daemon clamp so the panel cannot drift.
+  const effectiveReviewRounds = clampAdversarialReviewRounds(
+    settings?.adversarialReviewRounds ?? DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
+  );
+  const [reviewRounds, setReviewRounds] = useState<number>(effectiveReviewRounds);
+
+  useEffect(() => {
+    setReviewRounds(effectiveReviewRounds);
+  }, [effectiveReviewRounds]);
+
+  const commitReviewRounds = (val: number) => {
+    onSaveSettings?.({ adversarialReviewRounds: clampAdversarialReviewRounds(val) });
+  };
+
   return (
     <>
       <CtxSliderRow
@@ -1663,6 +1681,67 @@ function CtxParameters({
         onAriaLabel={t("contextPanel.enableRepetitionGuard")}
         offAriaLabel={t("contextPanel.disableRepetitionGuard")}
       />
+
+      {settings?.subagents === true ? (
+        <>
+          <CtxToggleRow
+            label={t("contextPanel.adversarialReview")}
+            desc={
+              settings?.adversarialReview === true
+                ? t("contextPanel.adversarialReviewEnabledDesc")
+                : t("contextPanel.adversarialReviewDisabledDesc")
+            }
+            onLabel={t("contextPanel.adversarialReviewEnabled")}
+            offLabel={t("contextPanel.adversarialReviewDisabled")}
+            enabled={settings?.adversarialReview === true}
+            onToggle={(enabled) => onSaveSettings?.({ adversarialReview: enabled })}
+            onAriaLabel={t("contextPanel.enableAdversarialReview")}
+            offAriaLabel={t("contextPanel.disableAdversarialReview")}
+          />
+          {settings?.adversarialReview === true ? (
+            <CtxSliderRow
+              label={t("contextPanel.adversarialReviewRounds")}
+              value={reviewRounds}
+              display={t("contextPanel.adversarialReviewRoundsValue", { count: reviewRounds })}
+              min={MIN_ADVERSARIAL_REVIEW_ROUNDS}
+              max={MAX_ADVERSARIAL_REVIEW_ROUNDS}
+              step={1}
+              boundMin={String(MIN_ADVERSARIAL_REVIEW_ROUNDS)}
+              boundMax={String(MAX_ADVERSARIAL_REVIEW_ROUNDS)}
+              ariaLabel={t("contextPanel.adversarialReviewRounds")}
+              onChange={setReviewRounds}
+              onCommit={commitReviewRounds}
+              reset={
+                settings?.adversarialReviewRounds !== undefined &&
+                settings?.adversarialReviewRounds !== null ? (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    title={t("contextPanel.adversarialReviewRoundsResetTooltip", {
+                      count: DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
+                    })}
+                    onClick={() => onSaveSettings?.({ adversarialReviewRounds: null })}
+                  >
+                    {t("contextPanel.contextWindowReset")}
+                  </button>
+                ) : null
+              }
+              desc={
+                <div
+                  style={{
+                    fontSize: "var(--fs-11)",
+                    color: "var(--muted)",
+                    marginTop: 6,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {t("contextPanel.adversarialReviewRoundsDesc")}
+                </div>
+              }
+            />
+          ) : null}
+        </>
+      ) : null}
 
       <CtxToggleRow
         label={t("contextPanel.questionTimer")}

@@ -353,6 +353,31 @@ describe("desktop-session-load", () => {
       expect(tool).toMatchObject({ result: "finished", ok: true });
     });
 
+    it("trusts a structured tool envelope's own success over the text heuristic", () => {
+      const loaded = buildLoadedMessages!([
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "review-call",
+              type: "function",
+              function: { name: "spawn_subagent", arguments: "{}" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "review-call",
+          content: JSON.stringify({ success: true, output: "No errors found." }),
+        },
+      ]);
+      const assistant = loaded.find((message) => message.kind === "assistant");
+      const tool = assistant?.segments?.find((segment) => segment.kind === "tool");
+      // The answer says "errors", but the envelope's own success is the verdict.
+      expect(tool).toMatchObject({ ok: true });
+    });
+
     it("drops synthetic user records — steers and nudges never start a turn or render", () => {
       const records: ChatMessage[] = [
         { role: "user", content: "real one" },

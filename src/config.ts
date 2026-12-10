@@ -5,13 +5,16 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   ANTIGRAVITY_MODELS,
+  DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
   DEFAULT_MODEL,
   EXPERIENTIAL_MODELS,
   GEMINI_MODELS,
   GPT56_MODELS,
   KNOWN_MODELS,
+  MAX_ADVERSARIAL_REVIEW_ROUNDS,
   MIMO_MODELS,
   MIMO_SPEECH_MODELS,
+  MIN_ADVERSARIAL_REVIEW_ROUNDS,
   MailProvider,
   OPENAI_MODELS,
   OPENCODE_MODELS,
@@ -27,6 +30,7 @@ import {
   WEB_SEARCH_ENGINE_NAMES,
   type WebSearchEngineName,
   ZAI_MODELS,
+  clampAdversarialReviewRounds,
   enforceQuickSendShorthand,
   isQuickSend,
   isUsableAntigravityModel,
@@ -889,6 +893,12 @@ export interface ReasonixConfig {
    *  degenerating model stream. Defaults to false: out of the box the loop lets
    *  repeated output through, and the guard only runs when the user opts in. */
   repetitionGuardEnabled?: boolean;
+  /** Run an adversarial review subagent after every completed answer. Defaults
+   *  to false; the desktop exposes it only for sessions minted with subagents. */
+  adversarialReview?: boolean;
+  /** Maximum repair rounds one message may take after a failed adversarial
+   *  review. Defaults to 2; clamped to [1, 5]. */
+  adversarialReviewRounds?: number;
   /** Audio settings per sound pack. Absent = every pack silent (sounds stay off
    *  until the user opts in for a pack). */
   feedbackAudio?: FeedbackAudioByPack;
@@ -1603,6 +1613,15 @@ export function readConfig(path: string = defaultConfigPath()): ReasonixConfig {
       if (cfg.autoCompact !== undefined && typeof cfg.autoCompact !== "boolean") {
         // Hand-edited JSON can leave a non-boolean; treat it as absent.
         cfg.autoCompact = undefined;
+      }
+      if (cfg.adversarialReview !== undefined && typeof cfg.adversarialReview !== "boolean") {
+        cfg.adversarialReview = undefined;
+      }
+      if (cfg.adversarialReviewRounds !== undefined) {
+        cfg.adversarialReviewRounds =
+          typeof cfg.adversarialReviewRounds === "number"
+            ? clampAdversarialReviewRounds(cfg.adversarialReviewRounds)
+            : undefined;
       }
       if (cfg.autoCompactTrigger !== undefined) {
         // Non-number → absent; a number is clamped so display and behavior agree.
@@ -2918,6 +2937,48 @@ export function saveRepetitionGuardEnabled(
 ): void {
   const cfg = readConfig(path);
   cfg.repetitionGuardEnabled = enabled;
+  writeConfig(cfg, path);
+}
+
+/** Review round bounds and the clamp are defined beside the shared settings
+ *  protocol so the daemon and the settings panel cannot drift. */
+export {
+  DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
+  MAX_ADVERSARIAL_REVIEW_ROUNDS,
+  MIN_ADVERSARIAL_REVIEW_ROUNDS,
+  clampAdversarialReviewRounds,
+};
+
+/** Whether a completed answer gets an adversarial review subagent. Defaults off. */
+export function loadAdversarialReviewEnabled(path: string = defaultConfigPath()): boolean {
+  return readConfig(path).adversarialReview === true;
+}
+
+/** Persist the adversarial review toggle. */
+export function saveAdversarialReviewEnabled(
+  enabled: boolean,
+  path: string = defaultConfigPath(),
+): void {
+  const cfg = readConfig(path);
+  cfg.adversarialReview = enabled;
+  writeConfig(cfg, path);
+}
+
+/** Maximum fix-and-review rounds per message. Null/absent = default (2). */
+export function loadAdversarialReviewRounds(path: string = defaultConfigPath()): number {
+  const raw = readConfig(path).adversarialReviewRounds;
+  return typeof raw === "number"
+    ? clampAdversarialReviewRounds(raw)
+    : DEFAULT_ADVERSARIAL_REVIEW_ROUNDS;
+}
+
+/** Persist the round limit. `null` clears the override back to the default. */
+export function saveAdversarialReviewRounds(
+  rounds: number | null,
+  path: string = defaultConfigPath(),
+): void {
+  const cfg = readConfig(path);
+  cfg.adversarialReviewRounds = rounds === null ? undefined : clampAdversarialReviewRounds(rounds);
   writeConfig(cfg, path);
 }
 

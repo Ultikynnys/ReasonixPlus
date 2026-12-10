@@ -1797,6 +1797,91 @@ describe("ContextPanel files", () => {
     expect(onSaveSettings).toHaveBeenCalledWith({ contextTokens: null });
   });
 
+  it("shows the adversarial review controls only for sessions with subagents", () => {
+    const onSaveSettings = vi.fn();
+    const view = render(
+      <ContextPanel
+        settings={{ ...settings, subagents: false }}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+        onSaveSettings={onSaveSettings}
+      />,
+    );
+    fireEvent.click(screen.getByText("Parameters"));
+    expect(screen.queryByText("Adversarial review")).toBeNull();
+
+    view.rerender(
+      <ContextPanel
+        settings={{ ...settings, subagents: true }}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+        onSaveSettings={onSaveSettings}
+      />,
+    );
+    expect(screen.getByText("Adversarial review")).toBeTruthy();
+    // Off by default: no rounds control until the review is enabled.
+    expect(screen.queryByRole("slider", { name: "Review rounds" })).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Enable adversarial review"));
+    expect(onSaveSettings).toHaveBeenCalledWith({ adversarialReview: true });
+  });
+
+  it("commits and resets the adversarial review round limit", () => {
+    const onSaveSettings = vi.fn();
+    render(
+      <ContextPanel
+        settings={{
+          ...settings,
+          subagents: true,
+          adversarialReview: true,
+          adversarialReviewRounds: 3,
+        }}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+        onSaveSettings={onSaveSettings}
+      />,
+    );
+    fireEvent.click(screen.getByText("Parameters"));
+
+    const slider = screen.getByRole("slider", { name: "Review rounds" });
+    expect((slider as HTMLInputElement).value).toBe("3");
+    expect(screen.getByText("3 round(s)")).toBeTruthy();
+
+    fireEvent.change(slider, { target: { value: "4" } });
+    fireEvent.pointerUp(slider);
+    expect(onSaveSettings).toHaveBeenCalledWith({ adversarialReviewRounds: 4 });
+
+    fireEvent.click(screen.getByTitle("Reset to default (2)"));
+    expect(onSaveSettings).toHaveBeenCalledWith({ adversarialReviewRounds: null });
+  });
+
   it("hides Ollama generation controls when neither endpoint is Ollama", () => {
     render(
       <ContextPanel

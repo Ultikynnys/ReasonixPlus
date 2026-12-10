@@ -75,7 +75,13 @@ import {
   stripHallucinatedToolMarkup,
   thinkingModeForModel,
 } from "./loop/thinking.js";
-import type { LoopEvent, WarningCause } from "./loop/types.js";
+import type {
+  LoopEvent,
+  PostTurnReviewCard,
+  PostTurnReviewHandler,
+  PostTurnReviewResult,
+  WarningCause,
+} from "./loop/types.js";
 import { AppendOnlyLog, type ImmutablePrefix, VolatileScratch } from "./memory/runtime.js";
 import {
   appendSessionMessage,
@@ -215,7 +221,14 @@ export {
   stripHallucinatedToolMarkup,
   thinkingModeForModel,
 };
-export type { EventRole, LoopEvent } from "./loop/types.js";
+export type {
+  EventRole,
+  LoopEvent,
+  PostTurnReviewCard,
+  PostTurnReviewContext,
+  PostTurnReviewHandler,
+  PostTurnReviewResult,
+} from "./loop/types.js";
 
 export interface CacheFirstLoopOptions {
   client: DeepSeekClient;
@@ -261,6 +274,10 @@ export interface CacheFirstLoopOptions {
    *  would otherwise wait for a human carries its reason into a forced summary, and
    *  a bare replay becomes an order to answer. Attended turns keep the pause. */
   unattended?: boolean;
+  /** Runs after a turn's final answer, before the turn settles. A rejection with
+   *  `retry` re-enters the same turn with `instructions` as a synthetic user
+   *  message, keeping the turn ordinal and queued sends stable. */
+  postTurnReview?: PostTurnReviewHandler;
   /** In-memory floor for the turn counter across runtime rebuilds. Combined
    *  with session-meta `lastTurn`, ordinals never regress. */
   turnFloor?: number;
@@ -441,6 +458,10 @@ export class CacheFirstLoop {
   /** Optional throughput observer for the compaction summarizer. */
   private readonly _onAuxiliaryOutput?: (chars: number) => void;
   private readonly _planContext: boolean;
+  /** Host-supplied post-turn reviewer; null when this loop has none. */
+  private readonly _postTurnReview: PostTurnReviewHandler | null;
+  /** 1-based review attempt within the current turn. */
+  private _postTurnReviewRound = 0;
   /** Plan-state signature already injected this turn — see takePlanContext(). */
   private _injectedPlanSig: string | null = null;
   /** Latched once per turn — the empty-completion guard retries exactly once. */
@@ -510,6 +531,7 @@ export class CacheFirstLoop {
     this._unattended = opts.unattended === true;
     this._onAuxiliaryOutput = opts.onAuxiliaryOutput;
     this._planContext = opts.planContext !== false;
+    this._postTurnReview = opts.postTurnReview ?? null;
     this._repetitionGuardEnabled = Boolean(opts.repetitionGuardEnabled);
     this.ctxMaxOverride = opts.ctxMaxOverride;
     this.autoCompact = opts.autoCompact ?? true;
@@ -646,6 +668,30 @@ export class CacheFirstLoop {
         process.stderr.write(`reasonix: session append failed — ${messageOf(err)}\n`);
       }
     }
+  }
+
+  /** Persist a host review as a real tool call/result pair, so a reload renders
+   *  the same subagent card the live event stream produced. */
+  private appendPostTurnReviewCard(card: PostTurnReviewCard): void {
+    this.appendAndPersist(
+      buildAssistantMessage(
+        "",
+        [
+          {
+            id: card.callId,
+            type: "function",
+            function: { name: card.toolName, arguments: card.args },
+          },
+        ],
+        this.model,
+      ),
+    );
+    this.appendAndPersist({
+      role: "tool",
+      tool_call_id: card.callId,
+      name: card.toolName,
+      content: card.output,
+    });
   }
 
   /** Swap the just-appended assistant entry — used by self-correction to restore the original tool_calls without dropping reasoning_content. */
@@ -1532,6 +1578,7 @@ export class CacheFirstLoop {
     this._turnImages = toTurnImages(images);
 
     this._turn++;
+    this._postTurnReviewRound = 0;
     // Persist before any event for this turn is emitted so a mid-turn crash
     // or rebuild can't reissue the ordinal. This turn is about to write a
     // conversation into the session, which is what minting it means; the stamp
@@ -2408,6 +2455,32 @@ export class CacheFirstLoop {
             content: t(cutOff ? "loop.cutOffWarning" : "loop.prematureStopWarning"),
           };
           continue;
+        }
+        if (this._postTurnReview && assistantContent.trim()) {
+          let review: PostTurnReviewResult | null = null;
+          try {
+            review = await this._postTurnReview({
+              turn: this._turn,
+              round: this._postTurnReviewRound + 1,
+              task: userInput,
+              answer: assistantContent,
+              signal,
+            });
+          } catch (err) {
+            process.stderr.write(`reasonix: post-turn review failed — ${messageOf(err)}\n`);
+          }
+          if (review) {
+            this._postTurnReviewRound += 1;
+            if (review.card) this.appendPostTurnReviewCard(review.card);
+            if (!review.ok && review.retry === true && review.instructions?.trim()) {
+              this.appendAndPersist({
+                role: "user",
+                content: review.instructions,
+                synthetic: true,
+              });
+              continue;
+            }
+          }
         }
         restoreModelIfNeeded();
         yield { turn: this._turn, role: "done", content: assistantContent };

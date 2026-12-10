@@ -150,6 +150,22 @@ export interface StatusBarToggles {
   showFeedbackHint?: boolean;
 }
 
+/** Range for the automatic adversarial review loop. Two rounds cover the useful
+ *  improvements; more usually repeat the same findings. Shared by the daemon clamp
+ *  and the settings panel so the default and the bounds cannot drift. */
+export const MIN_ADVERSARIAL_REVIEW_ROUNDS = 1;
+export const MAX_ADVERSARIAL_REVIEW_ROUNDS = 5;
+export const DEFAULT_ADVERSARIAL_REVIEW_ROUNDS = 2;
+
+/** Clamp a review round limit to the supported range (non-finite -> default). */
+export function clampAdversarialReviewRounds(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_ADVERSARIAL_REVIEW_ROUNDS;
+  return Math.min(
+    MAX_ADVERSARIAL_REVIEW_ROUNDS,
+    Math.max(MIN_ADVERSARIAL_REVIEW_ROUNDS, Math.round(value)),
+  );
+}
+
 // ---- events ----
 
 export type ConnectedEvent = { type: "$connected" };
@@ -1376,6 +1392,10 @@ export interface SettingsEvent {
   /** Whether the stream repetition / "stuck re-thinking" guard may abort a
    *  degenerating stream. Defaults to false (opt-in). */
   repetitionGuardEnabled?: boolean;
+  /** Run an adversarial review subagent after every completed answer. Defaults off. */
+  adversarialReview?: boolean;
+  /** Maximum fix-and-review rounds per message; null = default (2). */
+  adversarialReviewRounds?: number | null;
   /** Whether the conversation auto-compacts before a turn. Defaults to true. */
   autoCompact?: boolean;
   /** Auto-compaction trigger fraction; null = default (0.8). */
@@ -1866,6 +1886,10 @@ export interface SettingsPatch {
   elevationEnabled?: boolean;
   /** Allow the stream repetition / "stuck re-thinking" guard to abort a degenerating stream. */
   repetitionGuardEnabled?: boolean;
+  /** Run an adversarial review subagent after every completed answer. */
+  adversarialReview?: boolean;
+  /** Maximum fix-and-review rounds per message, clamped to [1, 5]; null/undefined = default (2). */
+  adversarialReviewRounds?: number | null;
   questionTimerEnabled?: boolean;
   /** Duplicate-session context budget in tokens, clamped to [1000, 1000000]; null/undefined = default (50 000). */
   duplicateSessionTokens?: number | null;

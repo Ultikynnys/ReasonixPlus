@@ -128,6 +128,15 @@ import {
 } from "../../at-mentions.js";
 import { fetchChangelog } from "../../changelog.js";
 import { normalizeBalance, pickPrimaryBalance } from "../../client.js";
+import {
+  ADVERSARIAL_REVIEW_MAX_CHARS,
+  ADVERSARIAL_REVIEW_SKILL,
+  ADVERSARIAL_REVIEW_TOOLS,
+  adversarialReviewInstructions,
+  adversarialReviewSystem,
+  adversarialReviewTask,
+  parseAdversarialReview,
+} from "../../code/adversarial-review.js";
 import { claimingSession, setLiveSessionProbe } from "../../code/plan-claim.js";
 import { type PlanRecord, planRepository } from "../../code/plans.js";
 import {
@@ -169,6 +178,8 @@ import {
   isPlausibleKey,
   isReasoningEffort,
   listWorkspacesWithRules,
+  loadAdversarialReviewEnabled,
+  loadAdversarialReviewRounds,
   loadAllPathAllowed,
   loadAllShellAllowed,
   loadApiKey,
@@ -234,6 +245,8 @@ import {
   removeProjectShellAllowed,
   removeRecentWorkspace,
   removeRule,
+  saveAdversarialReviewEnabled,
+  saveAdversarialReviewRounds,
   saveAntigravityOAuth,
   saveApiKey,
   saveAutoCompact,
@@ -276,8 +289,10 @@ import { redactEventValue } from "../../core/event-redaction.js";
 import { Eventizer } from "../../core/eventize.js";
 import { EventType } from "../../core/events.js";
 import type { Event as KernelEvent, SubagentProgressEvent } from "../../core/events.js";
+import { asJsonRecord, tryParseJson } from "../../core/parse-json.js";
 import { pauseGate } from "../../core/pause-gate.js";
 import { autoResolveVerdict } from "../../core/pause-policy.js";
+import { structuredToolSuccess } from "../../core/tool-result.js";
 import { costPolicyForModel } from "../../cost-policy.js";
 import { AccountQuotaCoordinator } from "../../desktop/account-quota.js";
 import { augmentProcessPath } from "../../desktop/login-shell-path.js";
@@ -394,6 +409,8 @@ import {
   ImmutablePrefix,
   type LoopAbortOptions,
   type LoopEvent,
+  type PostTurnReviewContext,
+  type PostTurnReviewResult,
 } from "../../index.js";
 import { createLogger } from "../../logging.js";
 import { isContextOverflowError } from "../../loop/errors.js";
@@ -510,7 +527,15 @@ import {
   type ProviderCatalog,
   fetchProviderModels,
 } from "../../provider-models.js";
-import type { SubagentEvent } from "../../tools/subagent.js";
+import {
+  SUBAGENT_TOOL_NAME,
+  type SubagentEvent,
+  type SubagentLoopOptions,
+  type SubagentResult,
+  formatSubagentResult,
+  resolveSubagentModel,
+  spawnSubagent,
+} from "../../tools/subagent.js";
 
 import { clampWindowTokens, forgetModelWindow, recordModelWindow } from "../../model-windows.js";
 import {
@@ -1746,6 +1771,11 @@ function userLoadedMessage(
   };
 }
 
+/** Prefer a tool envelope's own success flag; text matching is only a fallback. */
+function toolResultSucceeded(content: string): boolean {
+  return structuredToolSuccess(content) ?? !/error|failed/i.test(content.slice(0, 200));
+}
+
 export function buildLoadedMessages(records: ChatMessage[]): LoadedMessage[] {
   const out: LoadedMessage[] = [];
   // ONE turn scheme stack-wide: turn N = the Nth real (non-synthetic) user record.
@@ -1814,7 +1844,7 @@ export function buildLoadedMessages(records: ChatMessage[]): LoadedMessage[] {
       const seg = host.segments.find((s) => s.kind === "tool" && s.callId === callId);
       if (seg && seg.kind === "tool") {
         seg.result = typeof rec.content === "string" ? rec.content : "";
-        seg.ok = !/error|failed/i.test(seg.result.slice(0, 200));
+        seg.ok = toolResultSucceeded(seg.result);
       }
     }
   }
@@ -2182,6 +2212,8 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
       elevationEnabled: loadElevationEnabled(),
       repetitionGuardEnabled:
         tab.runtime?.loop.repetitionGuardEnabled ?? loadRepetitionGuardEnabled(),
+      adversarialReview: config.adversarialReview === true,
+      adversarialReviewRounds: config.adversarialReviewRounds ?? null,
       autoCompact: tab.runtime?.loop.autoCompact ?? loadAutoCompact(),
       autoCompactTrigger: config.autoCompactTrigger ?? null,
       questionTimerEnabled: loadQuestionTimerEnabled(),
@@ -6723,6 +6755,10 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
     autoCompact: loadAutoCompact(),
     autoCompactTriggerRatio: loadAutoCompactTrigger(undefined, costPolicy.compactionTrigger),
     repetitionGuardEnabled: loadRepetitionGuardEnabled(),
+    // The reviewer is an ordinary child spawn, so the loop only owes it a turn-end
+    // call. The host reads both the toggle and the session's frozen subagent flag
+    // at review time, which keeps a settings change live.
+    postTurnReview: (review) => runAdversarialReview(tab, review),
     hooks: tab.hooks,
     hookCwd: tab.rootDir,
     // The sidebar's tok/s meter is frontend-owned; the daemon only reports the
@@ -6732,6 +6768,180 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
   const eventizer = new Eventizer();
   const ctx = { model: tab.currentModel, prefixHash: prefix.fingerprint, reasoningEffort };
   return { loop, eventizer, ctx };
+}
+
+/** Card envelope for the reviewer: `success` follows the verdict, not the child's
+ *  ability to answer, so a clean run that found problems still reads as failed. */
+function adversarialReviewEnvelope(result: SubagentResult, ok: boolean): string {
+  const parsed = tryParseJson(formatSubagentResult(result));
+  const envelope = (parsed.ok ? asJsonRecord(parsed.value) : undefined) ?? {
+    success: result.success,
+    output: result.output,
+  };
+  envelope.success = ok;
+  envelope.review = ADVERSARIAL_REVIEW_SKILL;
+  if (!ok && typeof envelope.error !== "string") {
+    envelope.error = result.error ?? "The adversarial review did not pass.";
+  }
+  return JSON.stringify(envelope);
+}
+
+/** One inheritance policy for every child spawn: the live loop's caps, compaction
+ *  trigger, tool limits and hooks. The toolset getter and the review hook both read
+ *  this, so a newly inherited field is added in one place. */
+function subagentLoopOptionsFor(
+  loop:
+    | Pick<
+        CacheFirstLoop,
+        | "ctxMaxOverride"
+        | "autoCompactTriggerRatio"
+        | "maxOutputTokens"
+        | "maxResultTokens"
+        | "keepImages"
+      >
+    | undefined,
+  tab: Pick<Tab, "hooks" | "rootDir">,
+  rootDir = tab.rootDir,
+): SubagentLoopOptions {
+  return {
+    ctxMaxOverride: loop?.ctxMaxOverride,
+    autoCompactTriggerRatio: loop?.autoCompactTriggerRatio,
+    maxOutputTokens: loop?.maxOutputTokens,
+    maxResultTokens: loop?.maxResultTokens,
+    keepImages: loop?.keepImages,
+    hooks: tab.hooks,
+    hookCwd: rootDir,
+  };
+}
+
+/** Host half of the post-turn review. It emits the same primitive events a
+ *  `spawn_subagent` dispatch would, so the existing card, activity rows and
+ *  Events entry render without a second surface. Null means no review ran. */
+async function runAdversarialReview(
+  tab: Tab,
+  ctx: PostTurnReviewContext,
+): Promise<PostTurnReviewResult | null> {
+  if (!sessionSubagentsEnabled(tab)) return null;
+  if (!loadAdversarialReviewEnabled()) return null;
+  if (!ctx.answer.trim()) return null;
+  if (ctx.signal.aborted || turnStoppedByUser(tab)) return null;
+  const runtime = tab.runtime;
+  if (!runtime) return null;
+
+  const maxRounds = loadAdversarialReviewRounds();
+  const task = adversarialReviewTask({
+    task: ctx.task,
+    answer: ctx.answer,
+    round: ctx.round,
+    maxRounds,
+  });
+  const args = JSON.stringify({
+    task,
+    skill: ADVERSARIAL_REVIEW_SKILL,
+    tools: [...ADVERSARIAL_REVIEW_TOOLS],
+  });
+  const callId = `review-${ctx.turn}-${ctx.round}`;
+  const startedAt = Date.now();
+
+  emitKernelEvent(
+    runtime.eventizer.emitToolPreparing(ctx.turn, callId, SUBAGENT_TOOL_NAME),
+    tab.id,
+  );
+  emitKernelEvent(
+    runtime.eventizer.emitToolIntent(ctx.turn, callId, SUBAGENT_TOOL_NAME, args),
+    tab.id,
+  );
+
+  let result: SubagentResult;
+  try {
+    const model = resolveSubagentModel(tab.currentSubagentModel ?? tab.currentModel);
+    const client = createModelClient({ model });
+    result = await spawnSubagent({
+      client,
+      parentRegistry: runtime.loop.tools,
+      system: adversarialReviewSystem(),
+      task,
+      model,
+      effort: tab.currentReasoningEffort,
+      maxResultChars: ADVERSARIAL_REVIEW_MAX_CHARS,
+      skillName: ADVERSARIAL_REVIEW_SKILL,
+      sink: {
+        current: (ev) => {
+          if (ctx.signal.aborted) return;
+          const progress = projectSubagentEvent(ev);
+          if (!progress) return;
+          emitKernelEvent(runtime.eventizer.emitSubagentProgress(ctx.turn, progress), tab.id);
+        },
+      },
+      allowedTools: ADVERSARIAL_REVIEW_TOOLS,
+      parentCallId: callId,
+      parentTurn: ctx.turn,
+      parentSignal: ctx.signal,
+      inherited: subagentLoopOptionsFor(runtime.loop, tab),
+    });
+  } catch (err) {
+    const message = messageOf(err);
+    if (ctx.signal.aborted) return null;
+    const output = JSON.stringify({
+      success: false,
+      error: message,
+      review: ADVERSARIAL_REVIEW_SKILL,
+    });
+    const durationMs = Date.now() - startedAt;
+    emitKernelEvent(
+      runtime.eventizer.emitToolResult(ctx.turn, callId, false, output, durationMs),
+      tab.id,
+    );
+    return {
+      ok: false,
+      card: {
+        callId,
+        toolName: SUBAGENT_TOOL_NAME,
+        args,
+        output,
+      },
+    };
+  }
+
+  if (ctx.signal.aborted) return null;
+
+  const verdict = result.success
+    ? parseAdversarialReview(result.output)
+    : {
+        ok: false,
+        issues:
+          result.error?.trim() ||
+          result.output.trim() ||
+          "The reviewer failed before returning a verdict. Re-check the original task and verify the work.",
+      };
+  const ok = result.success && verdict.ok;
+  const output = adversarialReviewEnvelope(result, ok);
+  const durationMs = Date.now() - startedAt;
+  emitKernelEvent(
+    runtime.eventizer.emitToolResult(ctx.turn, callId, ok, output, durationMs),
+    tab.id,
+  );
+
+  const canRetry =
+    !ok && result.success && ctx.round < maxRounds && verdict.issues.trim().length > 0;
+  return {
+    ok,
+    ...(canRetry
+      ? {
+          retry: true,
+          instructions: adversarialReviewInstructions({
+            round: ctx.round,
+            issues: verdict.issues,
+          }),
+        }
+      : {}),
+    card: {
+      callId,
+      toolName: SUBAGENT_TOOL_NAME,
+      args,
+      output,
+    },
+  };
 }
 
 /** Every automatic (failover) switch has this shape: session-scoped, so it can never
@@ -9044,15 +9254,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       // runtime is built after the toolset, and every value here can change
       // mid-session. Hooks matter most — a user's PreToolUse gate must not be
       // bypassed just because the tool call came from a subagent.
-      subagentLoopOptions: () => ({
-        ctxMaxOverride: tab.runtime?.loop.ctxMaxOverride,
-        autoCompactTriggerRatio: tab.runtime?.loop.autoCompactTriggerRatio,
-        maxOutputTokens: tab.runtime?.loop.maxOutputTokens,
-        maxResultTokens: tab.runtime?.loop.maxResultTokens,
-        keepImages: tab.runtime?.loop.keepImages,
-        hooks: tab.hooks,
-        hookCwd: tab.rootDir,
-      }),
+      subagentLoopOptions: () => subagentLoopOptionsFor(tab.runtime?.loop, tab, rootDir),
     };
   }
 
@@ -11791,6 +11993,16 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
             openTab.runtime?.loop.configure({ repetitionGuardEnabled: next });
             emitSettings(openTab);
           }
+        }
+        if (msg.adversarialReview !== undefined) {
+          // Read live at review time, so no loop rebuild is needed and the switch
+          // applies to the next completed message in every open chat.
+          saveAdversarialReviewEnabled(msg.adversarialReview);
+          for (const openTab of tabs.values()) emitSettings(openTab);
+        }
+        if (msg.adversarialReviewRounds !== undefined) {
+          saveAdversarialReviewRounds(msg.adversarialReviewRounds);
+          for (const openTab of tabs.values()) emitSettings(openTab);
         }
         if (msg.feedbackAudio !== undefined) {
           saveFeedbackAudio(msg.feedbackAudio);

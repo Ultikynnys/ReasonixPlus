@@ -10,3 +10,10 @@ export function tryParseJson(raw: string): ParseJsonResult {
     return { ok: false, error: err };
   }
 }
+
+/** A plain JSON object, or undefined for null, arrays and primitives. */
+export function asJsonRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}

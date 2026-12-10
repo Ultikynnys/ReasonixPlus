@@ -1116,24 +1116,28 @@ export function subagentInstruction(args?: string): string {
 }
 
 /** What a subagent call itself carried: the instruction verbatim (no preview, no
- *  display fallback) and the model it pinned. Display code adds its own fallback;
- *  recording code must not, or an argless call would log its label as the task. */
+ *  display fallback) and the model it pinned. A synthetic call may carry a `skill`
+ *  label so the review is not logged as a user prompt. */
 export function subagentCallDetails(
   name: string,
   args?: string,
 ): { instruction: string; skillName: string; model?: string } {
   let model: string | undefined;
+  let skillName = name;
   if (args) {
     try {
       const parsed = JSON.parse(args);
       if (typeof parsed.model === "string") {
         model = parsed.model;
       }
+      if (typeof parsed.skill === "string" && parsed.skill.trim()) {
+        skillName = parsed.skill.trim();
+      }
     } catch {
       // Not JSON: the args ARE the instruction, resolved below.
     }
   }
-  return { instruction: subagentInstruction(args), skillName: name, model };
+  return { instruction: subagentInstruction(args), skillName, model };
 }
 
 /** Whether `preview` is only the head of `full`. A spawn's start event carries the
@@ -1419,15 +1423,19 @@ export function SubagentCard({
   const contexts = runs.flatMap((run) =>
     run.contextTokens !== undefined ? [tokenLabel(run.contextTokens)] : [],
   );
-  const status = runs.some((run) => run.status === "running")
-    ? "running"
-    : runs.some((run) => run.status === "failed") || ok === false
-      ? "failed"
-      : "done";
-  const settled = status !== "running";
   // The envelope is parsed once: echoing the raw JSON is what made the card
   // unreadable, so the answer / partial / error split is derived here instead.
   const view = useMemo(() => parseSubagentResult(result), [result]);
+  // A structured result states its own verdict; the text heuristic that fills `ok`
+  // on reload would otherwise mark a passing answer failed for saying "no errors".
+  const structuredVerdict = view.structured ? view.success : undefined;
+  const status = runs.some((run) => run.status === "running")
+    ? "running"
+    : runs.some((run) => run.status === "failed") ||
+        (structuredVerdict !== undefined ? structuredVerdict === false : ok === false)
+      ? "failed"
+      : "done";
+  const settled = status !== "running";
   const tools = useMemo(() => subagentTools(args), [args]);
   // The call's own instruction wins when it IS this run's instruction; a foreign one
   // (progress events can carry a sibling segment's args) never replaces it.

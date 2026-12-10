@@ -108,3 +108,44 @@ export interface LoopEvent {
    *  so `content` stays the terse header other warning consumers rely on. */
   compactionSummary?: string;
 }
+
+/** What a host gets when a turn reaches its final answer. The host may run an
+ *  external check (a review subagent) and either accept the answer or ask the
+ *  loop to continue under the same turn ordinal with fix instructions. */
+export interface PostTurnReviewContext {
+  turn: number;
+  /** 1-based review attempt within this turn. */
+  round: number;
+  /** The user input that opened this turn. */
+  task: string;
+  /** The final assistant text the review is checking. */
+  answer: string;
+  /** The turn's abort signal, already wired to the host's Stop. */
+  signal: AbortSignal;
+}
+
+/** A review card the loop appends to its own log, so a reload renders the same
+ *  card the live event stream produced. `args` and `output` are wire JSON; the
+ *  envelope's `success` is the only persisted verdict. */
+export interface PostTurnReviewCard {
+  callId: string;
+  toolName: string;
+  args: string;
+  output: string;
+}
+
+export interface PostTurnReviewResult {
+  /** The reviewer accepted the answer. */
+  ok: boolean;
+  /** Continue the same turn with `instructions` when the answer was rejected.
+   *  Absent/false settles the turn even though the review failed. */
+  retry?: boolean;
+  /** User-role message handed to the main agent for the repair pass. */
+  instructions?: string;
+  /** Persisted card for the review run. */
+  card?: PostTurnReviewCard;
+}
+
+export type PostTurnReviewHandler = (
+  ctx: PostTurnReviewContext,
+) => Promise<PostTurnReviewResult | null>;

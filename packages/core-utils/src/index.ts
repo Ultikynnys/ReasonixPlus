@@ -450,8 +450,11 @@ export type {
   UserSoundPack,
 } from "./desktop-protocol.js";
 export {
+  DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
   DEFAULT_FEEDBACK_AUDIO,
   FEEDBACK_CUE_IDS,
+  MAX_ADVERSARIAL_REVIEW_ROUNDS,
+  MIN_ADVERSARIAL_REVIEW_ROUNDS,
   NOTHING_SOUND_PACK_ID,
   RESERVED_SOUND_PACK_IDS,
   SOUND_PACK_AUDIO_EXTENSIONS,
@@ -462,6 +465,7 @@ export {
   WEB_SEARCH_ENGINE_NAMES,
   MailProvider,
   allQuickSends,
+  clampAdversarialReviewRounds,
   createQuickSendId,
   enforceQuickSendShorthand,
   isQuickSend,

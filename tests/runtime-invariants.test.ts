@@ -419,6 +419,24 @@ describe("eventize", () => {
       expect(result?.output).toBe("ok\n");
     });
 
+    it("trusts a structured tool envelope's success over its text", () => {
+      const resultFor = (content: string) => {
+        const e = new Eventizer();
+        e.consume(lev({ turn: 1 }), ctx);
+        e.consume(
+          lev({ turn: 1, role: "tool_start", toolName: "spawn_subagent", toolArgs: "{}" }),
+          ctx,
+        );
+        const out = e.consume(
+          lev({ turn: 1, role: "tool", toolName: "spawn_subagent", content }),
+          ctx,
+        );
+        return out.find((ev) => ev.type === "tool.result") as { ok: boolean } | undefined;
+      };
+      expect(resultFor('{"success":true,"output":"No errors found."}')?.ok).toBe(true);
+      expect(resultFor('{"success":false,"error":"missing test"}')?.ok).toBe(false);
+    });
+
     it("correlates parallel tool results by explicit loop call ID, not completion order", () => {
       const e = new Eventizer();
       e.consume(lev({ turn: 1 }), ctx);
@@ -1632,6 +1650,10 @@ describe("public-api", () => {
     "PlanStep",
     "PlanStepRisk",
     "PlanToolOptions",
+    "PostTurnReviewCard",
+    "PostTurnReviewContext",
+    "PostTurnReviewHandler",
+    "PostTurnReviewResult",
     "ProgressNotificationParams",
     "ProjectMemory",
     "RankPickerOptions",
