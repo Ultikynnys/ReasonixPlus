@@ -772,6 +772,37 @@ describe("desktop-composer-pill-tag", () => {
   });
 });
 
+// Every tab names its workspace in a corner notch, so the folder a session runs
+// in is readable on the ribbon itself. jsdom has no layout engine, so the corner
+// and the clearance it gets from the tab's own row are pinned on the stylesheet.
+describe("desktop-tab-workspace-notch", () => {
+  it("draws the workspace from the tab's own attribute into the top-left corner", () => {
+    const notch = cssRule(".tab[data-workspace]::after");
+    expect(notch).toContain("content: attr(data-workspace)");
+    expect(notch).toContain("position: absolute");
+    expect(notch).toContain("top: 0");
+    expect(notch).toContain("left: 0");
+    expect(notch).toContain("clip-path: polygon(0 0, 100% 0,");
+    expect(notch).toContain("text-overflow: ellipsis");
+  });
+
+  it("drives the notch strip and the controls that share its row from one height", () => {
+    expect(cssRule(".tabbar-wrap")).toContain("--tab-notch-height: 13px");
+    expect(cssRule(".tab[data-workspace]")).toContain("padding-top: var(--tab-notch-height)");
+    expect(cssRule(".tab[data-workspace]::after")).toContain("height: var(--tab-notch-height)");
+    expect(cssRule(".tab-scroll")).toContain("padding: var(--tab-notch-height) 0 0");
+    expect(cssRule(".tab.newtab")).toContain("padding: var(--tab-notch-height) 10px 0");
+  });
+
+  it("cuts the notch's edge and its ellipsis clearance from one slant", () => {
+    expect(cssRule(".tabbar-wrap")).toContain("--tab-notch-slant: 6px");
+    const notch = cssRule(".tab[data-workspace]::after");
+    expect(notch).toContain("max-width: calc(100% - var(--tab-notch-slant))");
+    expect(notch).toContain("calc(100% - var(--tab-notch-slant)) 100%");
+    expect(notch).toContain("padding: 0 calc(var(--tab-notch-slant) + 2px) 0 5px");
+  });
+});
+
 // #1074 — the desktop sidecar must survive an unhandled rejection / uncaught exception rather than exit(1) (which Tauri surfaces as "reasonix exited (code 1)" and forces a full reconnect).
 describe("desktop-crash-guards", () => {
   function snapshotListeners() {

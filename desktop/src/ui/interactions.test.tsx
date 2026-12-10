@@ -259,6 +259,36 @@ describe("tab-menu", () => {
       expect(setActive).toHaveBeenCalledWith("beta-1");
     });
 
+    it("names each pill's workspace in the corner notch", () => {
+      // The notch reads `data-workspace`, so the workspace never joins the pill's
+      // label: a tab is still named by its session and nothing else.
+      const { container } = render(
+        <TabBar
+          tabs={[
+            { id: "alpha-1", workspaceDir: "/project/alpha/", label: "Fix the ribbon" },
+            { id: "beta-1", workspaceDir: "C:\\work\\beta", label: "Audit the release" },
+            { id: "pending-1", label: "Fresh chat" },
+          ]}
+          activeId="alpha-1"
+          setActive={vi.fn()}
+          onClose={vi.fn()}
+          onNew={vi.fn()}
+        />,
+      );
+
+      const pills = Array.from(container.querySelectorAll(".tabbar .tab:not(.newtab)"));
+      expect(pills.map((pill) => pill.getAttribute("data-workspace"))).toEqual([
+        "alpha",
+        "beta",
+        "No workspace",
+      ]);
+      expect(pills.map((pill) => pill.textContent)).toEqual([
+        "Fix the ribbon",
+        "Audit the release",
+        "Fresh chat",
+      ]);
+    });
+
     it("locks the ribbon while a session change is still settling", () => {
       // A delete/clear is settled by a snapshot of the workspace it started on, so the
       // switch that would re-target that wait is refused and says why.

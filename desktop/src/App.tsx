@@ -6449,6 +6449,7 @@ export function TabBar({
               key={tab.id}
               className="tab"
               data-active={isActive ? "true" : undefined}
+              data-workspace={workspaceName(tab.workspaceDir)}
               data-blocked={blocked ? "true" : undefined}
               aria-disabled={blocked ? true : undefined}
               onClick={blocked ? undefined : () => setActive(tab.id)}

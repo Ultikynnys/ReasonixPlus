@@ -708,6 +708,12 @@ html[data-platform="macos"] .app {
 /* Browser-style: the tab strip lives inside the title row, between the brand and
    the panel toggles, so it costs no vertical space of its own. */
 .tabbar-wrap {
+  /* One strip height drives the workspace notch, the tabs' own row beneath it,
+     and the strip controls that align with that row. */
+  --tab-notch-height: 13px;
+  /* How far the notch's right edge slants in. The notch reserves the same
+     width at its right so the ellipsis never lands on the cut. */
+  --tab-notch-slant: 6px;
   display: flex;
   align-items: stretch;
   /* Sizes to its content while the tabs fit, then takes the whole row once
@@ -735,7 +741,7 @@ html[data-platform="macos"] .app {
   flex: 0 0 22px;
   display: grid;
   place-items: center;
-  padding: 0;
+  padding: var(--tab-notch-height) 0 0;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -763,6 +769,39 @@ html[data-platform="macos"] .app {
   border-left: 1px solid transparent;
   position: relative;
   cursor: pointer;
+}
+/* The workspace notch: a trapezoid tag in the tab's top-left corner naming the
+   folder that tab works in. Its text rides `data-workspace`, so the workspace
+   never joins the tab's own label text. */
+.tab[data-workspace] {
+  /* The notch owns the top strip: dot, label and close stay below it. */
+  padding-top: var(--tab-notch-height);
+}
+.tab[data-workspace]::after {
+  content: attr(data-workspace);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: calc(100% - var(--tab-notch-slant));
+  height: var(--tab-notch-height);
+  padding: 0 calc(var(--tab-notch-slant) + 2px) 0 5px;
+  font-size: var(--fs-9);
+  font-weight: 500;
+  line-height: var(--tab-notch-height);
+  color: var(--fg-2);
+  background: var(--border);
+  clip-path: polygon(0 0, 100% 0, calc(100% - var(--tab-notch-slant)) 100%, 0 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tab[data-workspace]:hover::after {
+  color: var(--fg);
+}
+.tab[data-workspace][data-active="true"]::after {
+  background: var(--border-strong);
 }
 .tab + .tab {
   margin-left: -1px;
@@ -856,7 +895,7 @@ html[data-platform="macos"] .app {
 }
 .tab.newtab {
   color: var(--muted);
-  padding: 0 10px;
+  padding: var(--tab-notch-height) 10px 0;
 }
 .tab.newtab:hover {
   color: var(--fg);
