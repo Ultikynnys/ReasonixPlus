@@ -43,9 +43,9 @@ describe("statusbar", () => {
       model === "gemini-3.7-flash"
     )
       return {
-        provider: "gemini",
-        baseUrl: "https://daily-cloudcode-pa.googleapis.com",
-        billingKind: "quota",
+        provider: "gemini-api",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        billingKind: "usd",
       };
     if (model.startsWith("glm-"))
       return { provider: "zai", baseUrl: "https://api.z.ai/api/v1", billingKind: "quota" };

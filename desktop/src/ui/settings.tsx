@@ -304,10 +304,6 @@ export function SettingsModal({
   onOAuthBegin,
   onOAuthCancel,
   onOAuthSignOut,
-  antigravityOAuthWaiting,
-  onAntigravityOAuthBegin,
-  onAntigravityOAuthCancel,
-  onAntigravityOAuthSignOut,
   opencodeOAuthWaiting,
   onOpencodeOAuthBegin,
   onOpencodeOAuthCancel,
@@ -409,10 +405,10 @@ export function SettingsModal({
   onOAuthBegin: () => void;
   onOAuthCancel: () => void;
   onOAuthSignOut: () => void;
-  antigravityOAuthWaiting: boolean;
-  onAntigravityOAuthBegin: () => void;
-  onAntigravityOAuthCancel: () => void;
-  onAntigravityOAuthSignOut: () => void;
+  antigravityOAuthWaiting?: boolean;
+  onAntigravityOAuthBegin?: () => void;
+  onAntigravityOAuthCancel?: () => void;
+  onAntigravityOAuthSignOut?: () => void;
   opencodeOAuthWaiting: boolean;
   onOpencodeOAuthBegin: () => void;
   onOpencodeOAuthCancel: () => void;
@@ -595,13 +591,6 @@ export function SettingsModal({
                     onOAuthBegin={onOAuthBegin}
                     onOAuthCancel={onOAuthCancel}
                     onOAuthSignOut={onOAuthSignOut}
-                    antigravitySignedIn={settings.antigravityOAuth?.signedIn ?? false}
-                    antigravityAccount={settings.antigravityOAuth?.account}
-                    antigravityFlowError={settings.antigravityOAuth?.flowError}
-                    antigravityWaiting={antigravityOAuthWaiting}
-                    onAntigravityBegin={onAntigravityOAuthBegin}
-                    onAntigravityCancel={onAntigravityOAuthCancel}
-                    onAntigravitySignOut={onAntigravityOAuthSignOut}
                     opencodeSignedIn={settings.opencodeOAuth?.signedIn ?? false}
                     opencodeAccount={settings.opencodeOAuth?.account}
                     opencodeOrgName={settings.opencodeOAuth?.orgName}
@@ -1969,16 +1958,6 @@ export function OpenAISection(props: OAuthSectionProps & { account?: string }) {
   );
 }
 
-export function AntigravitySection(props: OAuthSectionProps & { account?: string }) {
-  const { account, ...rest } = props;
-  return (
-    <OAuthPanel
-      providerId="gemini"
-      {...rest}
-      statusLine={(copy) => (account ? copy("panelAccount", { account }) : copy("panelTokenSet"))}
-    />
-  );
-}
 
 export function MiMoSection(props: OAuthSectionProps) {
   return <OAuthPanel providerId="mimo" {...props} statusLine={(copy) => copy("panelKeyStored")} />;
@@ -2435,13 +2414,6 @@ function PageModels({
   onOAuthBegin,
   onOAuthCancel,
   onOAuthSignOut,
-  antigravitySignedIn,
-  antigravityAccount,
-  antigravityFlowError,
-  antigravityWaiting,
-  onAntigravityBegin,
-  onAntigravityCancel,
-  onAntigravitySignOut,
   opencodeSignedIn,
   opencodeAccount,
   opencodeOrgName,
@@ -2480,13 +2452,6 @@ function PageModels({
   onOAuthBegin: () => void;
   onOAuthCancel: () => void;
   onOAuthSignOut: () => void;
-  antigravitySignedIn: boolean;
-  antigravityAccount?: string;
-  antigravityFlowError?: string;
-  antigravityWaiting: boolean;
-  onAntigravityBegin: () => void;
-  onAntigravityCancel: () => void;
-  onAntigravitySignOut: () => void;
   opencodeSignedIn: boolean;
   opencodeAccount?: string;
   opencodeOrgName?: string;
@@ -2765,22 +2730,6 @@ function PageModels({
         }
       />
 
-      <DeclaredProviderCard
-        group="antigravity"
-        defaultOpen={false}
-        models={modelColumn("antigravity", groupModels("antigravity"))}
-        settings={
-          <AntigravitySection
-            signedIn={antigravitySignedIn}
-            account={antigravityAccount}
-            flowError={antigravityFlowError}
-            waiting={antigravityWaiting}
-            onBegin={onAntigravityBegin}
-            onCancel={onAntigravityCancel}
-            onSignOut={onAntigravitySignOut}
-          />
-        }
-      />
     </>
   );
 }

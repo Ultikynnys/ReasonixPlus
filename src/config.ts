@@ -148,13 +148,11 @@ const OAUTH_QUOTA_SPEC: ProviderSpec | undefined = ROUTABLE_SPECS.find(
 interface ModelAdmission {
   accepted: boolean;
   provider: ModelProvider;
-  discoveredAntigravity: boolean;
 }
 
 const ADMITTED = (provider: ModelProvider): ModelAdmission => ({
   accepted: true,
   provider,
-  discoveredAntigravity: false,
 });
 /** The routable label used when nothing admits a model: the first declared provider, or an
  *  empty string when no provider file exists — nothing can resolve it until one does. */
@@ -162,7 +160,6 @@ const FALLBACK_PROVIDER = (ROUTABLE_PROVIDER_SPECS[0]?.providerId ?? "") as Mode
 const NOT_ADMITTED: ModelAdmission = {
   accepted: false,
   provider: FALLBACK_PROVIDER,
-  discoveredAntigravity: false,
 };
 
 /** Look up an id in a provider's discovery cache; providers without a cached
@@ -202,7 +199,7 @@ function resolveModelAdmission(model: string, path: string, cfg: ReasonixConfig)
     ? oauthCatalogModels(cfg, quota.credentials.oauthConfig)
     : undefined;
   if (quota?.providerId && quotaMatches && quotaModels?.includes(id)) {
-    return { accepted: true, provider: quota.providerId, discoveredAntigravity: true };
+    return ADMITTED(quota.providerId);
   }
   // An explicit `<provider>/<id>` qualifier pins routing over catalog precedence:
   // an id served by two providers must resolve per picker row. The suffix must be
@@ -641,7 +638,6 @@ export { modelAcceptsImages } from "@reasonix/core-utils";
 
 /** Every default endpoint is declared in providers.json; tiers are named there too. */
 export const DEFAULT_OLLAMA_CHAT_URL = defaultEndpointOf("ollama");
-export const DEFAULT_GEMINI_CHAT_URL = defaultEndpointOf("gemini");
 export const DEFAULT_ZAI_CHAT_URL = defaultEndpointOf("zai");
 /** GLM Coding Plan endpoint — Coding Plan keys authenticate only here. */
 export const DEFAULT_ZAI_CODING_CHAT_URL = defaultEndpointOf("zai", "coding");
@@ -1466,11 +1462,13 @@ function sanitizeModelsField(cfg: Record<string, unknown>): void {
     cfg.models = undefined;
     return;
   }
-  const cleaned: Record<string, ModelProviderConfig> = {};
+  const cleaned: Record<string, unknown> = {};
   for (const [id, entry] of Object.entries(raw)) {
     const provider = (entry as { provider?: unknown } | null | undefined)?.provider;
     if (isModelProvider(provider)) {
       cleaned[id] = { provider };
+    } else if (provider === "gemini") {
+      cleaned[id] = entry;
     }
   }
   if (Object.keys(cleaned).length > 0) cfg.models = cleaned;
@@ -1492,18 +1490,6 @@ function sanitizeModelContextTokensField(cfg: Record<string, unknown>): void {
     if (tokens !== undefined && id.trim()) cleaned[id.trim()] = tokens;
   }
   cfg.modelContextTokens = Object.keys(cleaned).length > 0 ? cleaned : undefined;
-}
-
-/** Validate Antigravity OAuth models — delegates to `isUsableAntigravityModel`. */
-function sanitizeAntigravityOAuthField(cfg: Record<string, unknown>): void {
-  const raw = cfg.antigravityOAuth;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-  const oauth = raw as Record<string, unknown>;
-  if (Array.isArray(oauth.models)) {
-    oauth.models = oauth.models.filter(
-      (m): m is string => typeof m === "string" && isUsableAntigravityModel(m),
-    );
-  }
 }
 
 /** Drop plugin records without a source or an install stamp: the store resolves the rest
@@ -1601,7 +1587,6 @@ export function readConfig(path: string = defaultConfigPath()): ReasonixConfig {
       }
       sanitizeModelsField(cfg);
       sanitizeModelContextTokensField(cfg);
-      sanitizeAntigravityOAuthField(cfg);
       sanitizePluginsField(cfg);
       sanitizeMcpOAuthField(cfg);
       migrateProviderSettings(cfg);
@@ -3341,12 +3326,6 @@ export function saveModel(model: string, path: string = defaultConfigPath()): vo
     );
   }
   cfg.model = trimmed;
-  // Discovery is positive endpoint evidence. Persist it in the existing
-  // authoritative provider map so session restores remain correctly routed if
-  // Google's current discovery response later changes.
-  if (admission.discoveredAntigravity) {
-    cfg.models = { ...(cfg.models ?? {}), [trimmed]: { provider: "gemini" } };
-  }
   writeConfig(cfg, path);
 }
 

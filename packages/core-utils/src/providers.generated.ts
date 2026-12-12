@@ -4,7 +4,6 @@
 import deepseek from "./providers/deepseek.json";
 import experiential from "./providers/experiential.json";
 import gemini_api from "./providers/gemini-api.json";
-import gemini from "./providers/gemini.json";
 import local from "./providers/local.json";
 import mimo from "./providers/mimo.json";
 import ollama from "./providers/ollama.json";
@@ -26,7 +25,6 @@ export const PROVIDER_DOCUMENTS: readonly ProviderDocumentSource[] = [
   { file: "deepseek.json", document: deepseek },
   { file: "experiential.json", document: experiential },
   { file: "gemini-api.json", document: gemini_api },
-  { file: "gemini.json", document: gemini },
   { file: "local.json", document: local },
   { file: "mimo.json", document: mimo },
   { file: "ollama.json", document: ollama },
@@ -45,7 +43,6 @@ export const PROVIDER_IDS = [
   "mimo",
   "opencode",
   "experiential",
-  "gemini",
   "ollama",
   "synthetic",
   "openrouter",

@@ -519,6 +519,42 @@ describe("client-wait-status", () => {
 
 // Codex backend (ChatGPT plan quota) transport — the endpoint speaks the OpenAI Responses API: payloads convert messages→input, responses parse from envelopes / SSE events (400 "Unsupported parameter: messages").
 describe("client-responses", () => {
+  it("collects non-streaming Responses output and tool calls", async () => {
+    const fetch = vi.fn(async () =>
+      jsonResponse({
+        status: "completed",
+        output: [
+          { type: "message", content: [{ type: "output_text", text: "hello" }] },
+          { type: "function_call", call_id: "call_1", name: "search", arguments: "{}" },
+        ],
+        usage: { input_tokens: 10, output_tokens: 5 },
+      }),
+    );
+    const client = new DeepSeekClient({
+      apiKey: "test-key",
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      transportResolver: async () => ({
+        endpoint: "https://api.openai.com/v1/responses",
+        headers: {},
+        keepAuth: true,
+        api: "responses",
+        nonStreaming: true,
+      }),
+    });
+    const result = await client.chat({
+      model: "gpt-5.5-pro",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(result.content).toBe("hello");
+    expect(result.toolCalls[0]).toMatchObject({
+      id: "call_1",
+      function: { name: "search", arguments: "{}" },
+    });
+    const init = fetch.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(JSON.parse(String(init?.body)).stream).toBe(false);
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer test-key");
+  });
+
   const CODEX_TRANSPORT: ResolvedTransport = {
     endpoint: "https://chatgpt.com/backend-api/codex/responses",
     headers: { Authorization: "Bearer oauth", "ChatGPT-Account-Id": "acct-1" },

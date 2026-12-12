@@ -72,7 +72,6 @@ export function baseAppState(overrides: Partial<AppState> = {}): AppState {
     queueDiscardCount: 0,
     retryNonce: 0,
     oauthWaiting: false,
-    antigravityOAuthWaiting: false,
     opencodeOAuthWaiting: false,
     mimoOAuthWaiting: false,
     turnStatus: null,

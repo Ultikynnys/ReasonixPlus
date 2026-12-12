@@ -7,7 +7,6 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { stdin } from "node:process";
 import { createInterface } from "node:readline";
 import {
-  ANTIGRAVITY_MODELS,
   MAX_IMAGE_BYTES,
   MAX_MEDIA_BYTES,
   MailProvider,
@@ -15,7 +14,6 @@ import {
   type PersistedNotice,
   compactionCardText,
   flattenText,
-  isUsableAntigravityModel,
   mediaKindForPath,
   mediaMimeForExtension,
   messageOf,
@@ -29,7 +27,6 @@ import {
   toApprovalPrompt,
 } from "@reasonix/core-utils";
 import type {
-  AntigravityQuota,
   BalanceEvent,
   BtwResultEvent,
   BunInstall,
@@ -148,7 +145,6 @@ import {
 import { type CodeToolset, applyPlanMode, buildCodeToolset } from "../../code/setup.js";
 import { fetchCodexQuotaViaOAuth } from "../../codex-backend.js";
 import {
-  DEFAULT_GEMINI_CHAT_URL,
   DEFAULT_MIMO_CHAT_URL,
   DEFAULT_MODEL,
   DEFAULT_OLLAMA_CHAT_URL,
@@ -247,7 +243,6 @@ import {
   removeRule,
   saveAdversarialReviewEnabled,
   saveAdversarialReviewRounds,
-  saveAntigravityOAuth,
   saveApiKey,
   saveAutoCompact,
   saveAutoCompactTrigger,
@@ -372,7 +367,6 @@ import {
   type ProviderUsageView,
   SEARCH_ENGINE_SPECS,
   type SearchSettingsMap,
-  antigravityUsageView,
   codexUsageView,
   experientialUsageView,
   mimoUsageView,
@@ -392,16 +386,6 @@ import {
   workspacePathKey,
   zaiUsageView,
 } from "@reasonix/core-utils";
-import {
-  ANTIGRAVITY_OAUTH_CLIENT_ID,
-  antigravityAccount,
-  beginAntigravityOAuthFlow,
-  fetchAntigravityModels,
-  fetchAntigravityQuota,
-  onboardAntigravity,
-  resolveGeminiAuth,
-  signOutAntigravity,
-} from "../../antigravity-oauth.js";
 import { type ResolvedHook, formatHookOutcomeMessage, loadHooks, runHooks } from "../../hooks.js";
 import { t } from "../../i18n/index.js";
 import {
@@ -677,7 +661,6 @@ export type EmittableEvent =
   | TabStatusEvent
   | DesktopDiagnosticEvent
   | { type: "oauth_begin_result"; url: string }
-  | { type: "gemini_oauth_begin_result"; url: string }
   | { type: "opencode_oauth_begin_result"; url: string; userCode: string }
   | { type: "mimo_oauth_begin_result"; url: string }
   | ConfirmRequiredEvent
@@ -2055,12 +2038,6 @@ let pendingOAuth: OAuthFlow | null = null;
  *  chip until the next successful sign-in clears it. */
 let lastOAuthError: string | null = null;
 
-let antigravityOAuthGen = 0;
-let pendingAntigravityOAuth: OAuthFlow | null = null;
-/** Last Antigravity OAuth flow failure — surfaced in the status bar's Gemini
- *  auth chip until the next successful sign-in clears it. */
-let lastAntigravityOAuthError: string | null = null;
-
 let opencodeOAuthGen = 0;
 let pendingOpencodeOAuth: OpencodeDeviceFlow | null = null;
 /** Last OpenCode OAuth flow failure — shown in the OpenCode settings card until
@@ -2072,26 +2049,6 @@ let pendingMiMoOAuth: MiMoLoginFlow | null = null;
 /** Last MiMo browser-flow failure — shown in the MiMo settings card until the
  *  next successful sign-in clears it. */
 let lastMiMoOAuthError: string | null = null;
-
-async function refreshAntigravityModels(tab: Tab): Promise<void> {
-  try {
-    const auth = await resolveGeminiAuth();
-    if (!auth) throw new Error("Sign in to Google Antigravity before refreshing models");
-    const creds = readConfig().antigravityOAuth;
-    if (!creds) throw new Error("Antigravity credentials disappeared during model refresh");
-    const models = (await fetchAntigravityModels(auth.accessToken, auth.projectId)).map(
-      ({ id }) => id,
-    );
-    saveAntigravityOAuth({ ...creds, projectId: auth.projectId, models });
-    lastAntigravityOAuthError = null;
-    emitSettings(tab);
-  } catch (err) {
-    const message = `Antigravity model refresh failed: ${(err as Error).message}`;
-    lastAntigravityOAuthError = message;
-    emit({ type: "$error", message }, tab.id);
-    emitSettings(tab);
-  }
-}
 
 /** Host shown when neither the config nor providers.json names one; DeepSeek
  *  defers to the client's own last resort (src/client.ts). */
@@ -2128,14 +2085,6 @@ export function modelEndpointFor(model: string, path?: string): ModelEndpointInf
   // The credential panel a provider reports is the auth strategy its JSON declares,
   // so a new declaration picks up its own panel without an edit here.
   switch (spec?.client.auth) {
-    case "gemini-oauth": {
-      const oauth = readConfig(path).antigravityOAuth;
-      return {
-        ...base,
-        antigravityAuth: oauth?.accessToken ? "oauth" : "none",
-        antigravityAccount: oauth?.account,
-      };
-    }
     case "opencode": {
       const oauth = opencodeOAuthSession();
       const key = loadOpencodeApiKey(path);
@@ -2170,7 +2119,6 @@ export function modelEndpointFor(model: string, path?: string): ModelEndpointInf
 function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
   const config = readConfig();
   const oauth = config.openaiOAuth;
-  const antigravityOAuth = config.antigravityOAuth;
   const opencodeOAuth = opencodeOAuthSession();
   const ep = loadEndpoint();
   const editMode = loadEditMode();
@@ -2248,33 +2196,6 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
         signedIn: !!oauth?.accessToken,
         account: oauth?.account,
         flowError: lastOAuthError ?? undefined,
-      },
-      antigravityOAuth: {
-        signedIn:
-          !!antigravityOAuth?.accessToken &&
-          antigravityOAuth.clientId === ANTIGRAVITY_OAUTH_CLIENT_ID,
-        account: antigravityOAuth?.account,
-        models:
-          antigravityOAuth?.models ||
-          antigravityOAuth?.accessToken ||
-          Object.keys(config.models ?? {}).some((id) => config.models?.[id]?.provider === "gemini")
-            ? Array.from(
-                new Set([
-                  ...(antigravityOAuth?.models?.filter(isUsableAntigravityModel) ?? []),
-                  ...ANTIGRAVITY_MODELS,
-                  ...Object.keys(config.models ?? {}).filter(
-                    (id) =>
-                      config.models?.[id]?.provider === "gemini" && isUsableAntigravityModel(id),
-                  ),
-                ]),
-              )
-            : undefined,
-        flowError:
-          lastAntigravityOAuthError ??
-          (antigravityOAuth?.accessToken &&
-          antigravityOAuth.clientId !== ANTIGRAVITY_OAUTH_CLIENT_ID
-            ? "Google authentication changed. Sign in again to enable Gemini free-tier quota."
-            : undefined),
       },
       opencodeOAuth: {
         signedIn: !!opencodeOAuth?.accessToken,
@@ -3240,36 +3161,6 @@ async function readOllamaUsage(_tab: Tab, options: { force?: boolean }): Promise
   };
 }
 
-/** Antigravity (Gemini Code Assist) plan + per-model windows, coalesced on the
- *  declared floor: `loadCodeAssist` for the plan, `retrieveUserQuota` for windows. */
-async function readAntigravityUsage(_tab: Tab, options: { force?: boolean }): Promise<UsageProbe> {
-  const auth = await resolveGeminiAuth();
-  if (!auth) {
-    return { usage: null, status: "failed", reason: "antigravity-not-signed-in" };
-  }
-  // The token rotates hourly: the fetcher closes over the current one and the key
-  // deliberately omits it, so a rotation keeps the cache instead of a dead token.
-  const coordinator = usageCoordinatorFor<AntigravityQuota>(
-    "gemini",
-    auth.projectId,
-    "",
-    () => fetchAntigravityQuota(auth.accessToken, auth.projectId),
-    { hasData: () => true },
-  );
-  let quota: AntigravityQuota;
-  try {
-    quota = (await coordinator.fetch({ force: options.force })).value;
-  } catch (err) {
-    return noUsage(messageOf(err));
-  }
-  // The view picks the active model's bucket, else the most-consumed one.
-  return {
-    usage: antigravityUsageView(quota, _tab.currentModel),
-    status: "ok",
-    details: { plan: quota.plan?.tierId, windows: quota.windows.length },
-  };
-}
-
 /** A raw `limits[]` row from Z.AI's monitor endpoint — only the fields we read. */
 interface ZaiLimitRow {
   type?: string;
@@ -3790,7 +3681,7 @@ async function readOpenrouterUsage(tab: Tab, options: { force?: boolean }): Prom
 const USAGE_READERS: Record<ProviderProbeStrategy, UsageReader> = {
   "codex-oauth": readCodexUsage,
   "ollama-balance": readOllamaUsage,
-  "antigravity-quota": readAntigravityUsage,
+  "antigravity-quota": async () => ({ usage: null, status: "failed", reason: "provider-removed" }),
   "zai-monitor": readZaiUsage,
   "mimo-console": readMiMoUsage,
   "experiential-spend": readExperientialUsage,
@@ -6708,10 +6599,6 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
   } else if (provider === "ollama") {
     log.debug(
       `model ${tab.currentModel} → Ollama; endpoint ${ep.baseUrl ?? DEFAULT_OLLAMA_CHAT_URL}`,
-    );
-  } else if (provider === "gemini") {
-    log.debug(
-      `model ${tab.currentModel} → Gemini; endpoint ${ep.baseUrl ?? DEFAULT_GEMINI_CHAT_URL} (Antigravity quota)`,
     );
   } else if (provider === "zai") {
     log.debug(`model ${tab.currentModel} → Z.AI; endpoint ${ep.baseUrl ?? DEFAULT_ZAI_CHAT_URL}`);
@@ -11618,76 +11505,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         });
       return;
     }
-    if (msg.cmd === "gemini_oauth_begin") {
-      antigravityOAuthGen++;
-      if (pendingAntigravityOAuth) pendingAntigravityOAuth.cancel();
-      const gen = antigravityOAuthGen;
-      void beginAntigravityOAuthFlow()
-        .then((flow) => {
-          pendingAntigravityOAuth = flow;
-          emit({ type: "gemini_oauth_begin_result", url: flow.url }, tab.id);
-          void flow.done
-            .then(async (creds) => {
-              if (gen !== antigravityOAuthGen) return; // superseded by a newer begin/signout
-              pendingAntigravityOAuth = null;
-              const account = (await antigravityAccount(creds.accessToken)) ?? creds.account;
-              const projectId = await onboardAntigravity(creds.accessToken);
-              const onboarded = {
-                ...creds,
-                clientId: ANTIGRAVITY_OAUTH_CLIENT_ID,
-                account,
-                projectId,
-              };
-              saveAntigravityOAuth(onboarded);
-              const models = (await fetchAntigravityModels(creds.accessToken, projectId)).map(
-                ({ id }) => id,
-              );
-              saveAntigravityOAuth({ ...onboarded, models });
-              lastAntigravityOAuthError = null;
-              // Build (or rebuild) now-credentialed tabs so a fresh sign-in
-              // takes effect (and clears the needs-setup screen) without a
-              // model flip. A tab that booted un-credentialed has a null
-              // runtime — it must be built here, not just rebuilt.
-              rebuildCredentialedTabs();
-              emitSettings(tab);
-            })
-            .catch((err: Error) => {
-              if (gen !== antigravityOAuthGen) return;
-              pendingAntigravityOAuth = null;
-              lastAntigravityOAuthError = err.message;
-              emit({ type: "$error", message: err.message }, tab.id);
-              emitSettings(tab);
-            });
-        })
-        .catch((err: Error) => {
-          lastAntigravityOAuthError = err.message;
-          emit({ type: "$error", message: `gemini_oauth_begin failed: ${err.message}` }, tab.id);
-          emitSettings(tab);
-        });
-      return;
-    }
-    if (msg.cmd === "gemini_oauth_cancel") {
-      antigravityOAuthGen++;
-      if (pendingAntigravityOAuth) {
-        pendingAntigravityOAuth.cancel();
-        pendingAntigravityOAuth = null;
-      }
-      return;
-    }
-    if (msg.cmd === "gemini_oauth_signout") {
-      antigravityOAuthGen++;
-      lastAntigravityOAuthError = null;
-      if (pendingAntigravityOAuth) {
-        pendingAntigravityOAuth.cancel();
-        pendingAntigravityOAuth = null;
-      }
-      void signOutAntigravity()
-        .then(() => emitSettings(tab))
-        .catch((err: Error) => {
-          emit({ type: "$error", message: `gemini_oauth_signout failed: ${err.message}` }, tab.id);
-        });
-      return;
-    }
     if (msg.cmd === "opencode_oauth_begin") {
       opencodeOAuthGen++;
       if (pendingOpencodeOAuth) pendingOpencodeOAuth.cancel();
@@ -11854,10 +11671,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       // app-global cache within its TTL, and `force` refetches past it. The broadcast is
       // tabId-less — every tab shares the result.
       void refreshOllamaModels(!!msg.force, tab);
-      return;
-    }
-    if (msg.cmd === "antigravity_models_refresh") {
-      void refreshAntigravityModels(tab);
       return;
     }
     if (msg.cmd === "opencode_models_refresh") {

@@ -1583,7 +1583,6 @@ export function ModelList({
   ollamaHiddenCount,
   ollamaVisionModels,
   antigravityModels,
-  antigravityModelsError,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
@@ -1591,7 +1590,6 @@ export function ModelList({
   enabledModels,
   providerCatalogs,
   providerHints,
-  onRefreshAntigravityModels,
   panelProps,
 }: {
   activeModel: string;
@@ -1665,32 +1663,8 @@ export function ModelList({
                 : undefined,
             }
           : {}),
-        ...(group.key === "antigravity"
-          ? {
-              refresh: onRefreshAntigravityModels,
-              refreshTitle: t("settings.modelsRefresh"),
-              error: antigravityModelsError
-                ? (providerString("gemini", "modelsError", { error: antigravityModelsError }) ??
-                  t("composer.modelError", { error: antigravityModelsError }))
-                : undefined,
-            }
-          : {}),
       }),
     ),
-    ...(!catalog.groups.some((group) => group.key === "antigravity") && antigravityModelsError
-      ? [
-          {
-            key: "antigravity",
-            title: t("composer.modelAntigravityGroup"),
-            models: [],
-            refresh: onRefreshAntigravityModels,
-            refreshTitle: t("settings.modelsRefresh"),
-            error:
-              providerString("gemini", "modelsError", { error: antigravityModelsError }) ??
-              t("composer.modelError", { error: antigravityModelsError }),
-          },
-        ]
-      : []),
     ...(ollamaGroup || ollamaModelsError
       ? [
           {
@@ -1721,7 +1695,6 @@ export function ModelList({
       // every model in them is hidden; drop purely empty catalog groups.
       if (group.error) return true;
       if (group.key === "ollama" && ollamaModelsError) return true;
-      if (group.key === "antigravity" && antigravityModelsError) return true;
       return group.models.length > 0;
     });
 

@@ -2015,16 +2015,12 @@ export type OutgoingCommand = { tabId?: string } & (
   | { cmd: "oauth_begin" }
   | { cmd: "oauth_cancel" }
   | { cmd: "oauth_signout" }
-  | { cmd: "gemini_oauth_begin" }
-  | { cmd: "gemini_oauth_cancel" }
-  | { cmd: "gemini_oauth_signout" }
   | { cmd: "opencode_oauth_begin" }
   | { cmd: "opencode_oauth_cancel" }
   | { cmd: "opencode_oauth_signout" }
   | { cmd: "mimo_oauth_begin" }
   | { cmd: "mimo_oauth_cancel" }
   | { cmd: "mimo_oauth_signout" }
-  | { cmd: "antigravity_models_refresh" }
   | { cmd: "opencode_models_refresh"; force?: boolean }
   /** Download and install the Bun runtime the OpenCode free tier needs. */
   | { cmd: "bun_install" }

@@ -724,8 +724,6 @@ type State = {
   retryNonce: number;
   /** True between oauth_begin_result and the flow's terminal state — settings card spinner. */
   oauthWaiting: boolean;
-  /** True between gemini_oauth_begin_result and the flow's terminal state — settings card spinner. */
-  antigravityOAuthWaiting: boolean;
   /** True between opencode_oauth_begin_result and the flow's terminal state — settings card spinner. */
   opencodeOAuthWaiting: boolean;
   /** True between mimo_oauth_begin_result and the flow's terminal state — settings card spinner. */
@@ -777,7 +775,6 @@ type Action =
   | { t: "settings_patch"; patch: SettingsPatch }
   | { t: "workspace_recent_removed"; path: string }
   | { t: "oauth_waiting"; waiting: boolean }
-  | { t: "antigravity_oauth_waiting"; waiting: boolean }
   | { t: "opencode_oauth_waiting"; waiting: boolean }
   | { t: "mimo_oauth_waiting"; waiting: boolean }
   | { t: "plan_usage_refreshing" }
@@ -1383,8 +1380,6 @@ export function reduceAction(state: State, action: Action): State {
         : state;
     case "oauth_waiting":
       return { ...state, oauthWaiting: action.waiting };
-    case "antigravity_oauth_waiting":
-      return { ...state, antigravityOAuthWaiting: action.waiting };
     case "opencode_oauth_waiting":
       return { ...state, opencodeOAuthWaiting: action.waiting };
     case "mimo_oauth_waiting":
@@ -3010,9 +3005,6 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
           mailProvider: snapshot.mailProvider ?? MailProvider.Outlook,
         },
         oauthWaiting: ev.openaiOAuth?.signedIn ? false : state.oauthWaiting,
-        antigravityOAuthWaiting: ev.antigravityOAuth?.signedIn
-          ? false
-          : state.antigravityOAuthWaiting,
         opencodeOAuthWaiting: ev.opencodeOAuth?.signedIn ? false : state.opencodeOAuthWaiting,
         mimoOAuthWaiting: ev.mimoOAuth?.signedIn ? false : state.mimoOAuthWaiting,
         // Usage is only meaningful for the provider it was read from — drop stale
@@ -3150,8 +3142,6 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
     }
     case "oauth_begin_result":
       return { ...state, oauthWaiting: true };
-    case "gemini_oauth_begin_result":
-      return { ...state, antigravityOAuthWaiting: true };
     case "opencode_oauth_begin_result":
       return { ...state, opencodeOAuthWaiting: true };
     case "mimo_oauth_begin_result":
@@ -3731,8 +3721,6 @@ interface TabRuntimeProps {
   /** Re-query the app-global Ollama catalog. Both model surfaces call it when they
    *  open, so the list is current without a refresh button. */
   onRefreshOllamaModels: () => void;
-  /** Re-fetch the signed-in account's Antigravity quota model ids. */
-  onRefreshAntigravityModels: () => void;
   /** App-global OpenCode free model catalog. */
   opencodeModels: string[];
   opencodeModelsError: string | null;
@@ -3807,7 +3795,6 @@ const TabRuntime = memo(function TabRuntime({
   ollamaHiddenCount,
   ollamaVisionModels,
   onRefreshOllamaModels,
-  onRefreshAntigravityModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
@@ -3873,7 +3860,6 @@ const TabRuntime = memo(function TabRuntime({
     ...clearedQueue(),
     retryNonce: 0,
     oauthWaiting: false,
-    antigravityOAuthWaiting: false,
     opencodeOAuthWaiting: false,
     mimoOAuthWaiting: false,
     turnStatus: null,
@@ -5717,7 +5703,6 @@ const TabRuntime = memo(function TabRuntime({
                 enabledModels={state.settings?.enabledModels}
                 providerCatalogs={state.settings?.providerCatalogs}
                 onRefreshOllamaModels={onRefreshOllamaModels}
-                onRefreshAntigravityModels={onRefreshAntigravityModels}
                 onRefreshOpencodeModels={onRefreshOpencodeModels}
                 onRefreshProviderCatalogs={onRefreshProviderCatalogs}
                 onModelChange={(model) => {
@@ -5958,13 +5943,6 @@ const TabRuntime = memo(function TabRuntime({
               sendRpc({ cmd: "oauth_cancel" });
             }}
             onOAuthSignOut={() => sendRpc({ cmd: "oauth_signout" })}
-            antigravityOAuthWaiting={state.antigravityOAuthWaiting}
-            onAntigravityOAuthBegin={() => sendRpc({ cmd: "gemini_oauth_begin" })}
-            onAntigravityOAuthCancel={() => {
-              dispatch({ t: "antigravity_oauth_waiting", waiting: false });
-              sendRpc({ cmd: "gemini_oauth_cancel" });
-            }}
-            onAntigravityOAuthSignOut={() => sendRpc({ cmd: "gemini_oauth_signout" })}
             opencodeOAuthWaiting={state.opencodeOAuthWaiting}
             onOpencodeOAuthBegin={() => sendRpc({ cmd: "opencode_oauth_begin" })}
             onOpencodeOAuthCancel={() => {
@@ -6972,13 +6950,6 @@ export function App() {
     );
   }, []);
 
-  const requestAntigravityModels = useCallback(() => {
-    rpcSend({
-      tabId: activeTabIdRef.current,
-      cmd: "antigravity_models_refresh",
-    }).catch((err) => recordFrontendFailure("frontend.antigravity_models_failed", err));
-  }, []);
-
   const requestOpencodeModels = useCallback(() => {
     rpcSend({
       tabId: activeTabIdRef.current,
@@ -7587,12 +7558,6 @@ export function App() {
               );
             }
 
-            if (ev.type === "gemini_oauth_begin_result") {
-              void openUrl(ev.url).catch((err) =>
-                recordFrontendFailure("frontend.open_url_failed", err),
-              );
-            }
-
             if (ev.type === "opencode_oauth_begin_result") {
               void openUrl(ev.url).catch((err) =>
                 recordFrontendFailure("frontend.open_url_failed", err),
@@ -8055,7 +8020,6 @@ export function App() {
           ollamaHiddenCount={ollamaCatalog.hiddenCount}
           ollamaVisionModels={ollamaCatalog.visionModels}
           onRefreshOllamaModels={requestOllamaModels}
-          onRefreshAntigravityModels={requestAntigravityModels}
           opencodeModels={opencodeCatalog.models}
           opencodeModelsError={opencodeCatalog.error}
           opencodeVisionModels={opencodeCatalog.visionModels}

@@ -114,8 +114,7 @@ describe("gemini-api provider", () => {
     expect(providerForModel(MODEL)).toBe("gemini-api");
     // The declared id scheme keeps ids outside the static catalog routable.
     expect(providerForModel("gemini-api/gemini-4-argon")).toBe("gemini-api");
-    // Antigravity's catalog keeps its own route.
-    expect(providerForModel("gemini-3.8-flash-tiered")).toBe("gemini");
+    expect(providerForModel("gemini-3.8-flash-tiered")).not.toBe("gemini-api");
   });
 
   it("posts a step_list body to the declared path with the declared key header", async () => {

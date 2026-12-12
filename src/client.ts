@@ -804,6 +804,7 @@ export interface ResolvedTransport {
    *  only moves the request to another address (a local relay) still wants the
    *  real credential on it. */
   keepAuth?: boolean;
+  nonStreaming?: boolean;
   /** When "responses", the endpoint speaks the OpenAI Responses API (e.g. the
    *  ChatGPT Codex backend) — payloads use `input` instead of `messages` and
    *  responses parse from the `output` array / Responses SSE events. */
@@ -1063,6 +1064,7 @@ export class DeepSeekClient {
     opts: ChatRequestOptions,
     stream: boolean,
     signal: AbortSignal,
+    resolvedTransport?: ResolvedTransport | null,
   ): AsyncGenerator<StreamChunk, { transport: ResolvedTransport | null; resp: Response }> {
     const startedAt = performance.now();
     const rateLimitWaitMs = this.reserveChatSlot();
@@ -1070,7 +1072,8 @@ export class DeepSeekClient {
       yield statusChunk({ kind: "rate-limit", waitMs: rateLimitWaitMs });
       await sleep(rateLimitWaitMs, signal);
     }
-    let transport = await this.resolveTransport();
+    let transport =
+      resolvedTransport === undefined ? await this.resolveTransport() : resolvedTransport;
     const provider = providerForModel(opts.model);
     // Declared request quirks: where the key rides and which path it posts to are
     // data, so a provider that speaks neither bearer auth nor /chat/completions
@@ -1557,7 +1560,7 @@ export class DeepSeekClient {
     // An Antigravity client is defined by its endpoint, not by the model name: a
     // `gemini-2.5-flash` id that routes to the Gemini API elsewhere still runs on
     // this client's Cloud Code auth.
-    if (this.geminiMode || providerForModel(opts.model) === "gemini") {
+    if (this.geminiMode) {
       return this.chatGemini(opts);
     }
     if (providerSpec(providerForModel(opts.model))?.wire.format === "gemini-interactions") {
@@ -2578,7 +2581,7 @@ export class DeepSeekClient {
       yield* this.streamOllama(opts);
       return;
     }
-    if (this.geminiMode || provider === "gemini") {
+    if (this.geminiMode) {
       yield* this.streamGemini(opts);
       return;
     }
@@ -2586,11 +2589,53 @@ export class DeepSeekClient {
       yield* this.streamInteractions(opts);
       return;
     }
+    const resolvedTransport = await this.resolveTransport();
+    if (resolvedTransport?.nonStreaming) {
+      const { signal, timer } = this.withTimeout(opts.signal);
+      try {
+        const { resp } = yield* this.prepareRequest(opts, false, signal, resolvedTransport);
+        if (!resp.ok) throw this._httpError(opts.model, resp, await resp.text());
+        const data: any = await resp.json();
+        if (data.status === "failed" || data.error) {
+          const failure = responsesFailure({ response: data });
+          throw new Error(`${this._errorPrefix(opts.model)} ${failure.status}: ${failure.detail}`);
+        }
+        for (const [index, item] of (data.output ?? []).entries()) {
+          if (item.type === "function_call") {
+            yield {
+              raw: item,
+              toolCallDelta: {
+                index,
+                id: item.call_id,
+                name: item.name,
+                argumentsDelta: item.arguments ?? "",
+              },
+            };
+          } else if (item.type === "message") {
+            for (const part of item.content ?? []) {
+              if (part.type === "output_text" && part.text)
+                yield { raw: part, contentDelta: part.text };
+              if (part.type === "refusal" && part.refusal) {
+                yield { raw: part, stopReason: `the model refused: ${part.refusal}` };
+              }
+            }
+          }
+        }
+        yield {
+          usage: Usage.fromApi(data.usage ?? {}),
+          finishReason: data.status === "incomplete" ? "incomplete" : "stop",
+          raw: data,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+      return;
+    }
     const { signal, timer, timedOut } = this.withTimeout(opts.signal);
     let transport: ResolvedTransport | null = null;
     let resp: Response;
     try {
-      ({ transport, resp } = yield* this.prepareRequest(opts, true, signal));
+      ({ transport, resp } = yield* this.prepareRequest(opts, true, signal, resolvedTransport));
     } catch (err) {
       clearTimeout(timer);
       throw err;

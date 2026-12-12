@@ -25,6 +25,10 @@ export const DEEPSEEK_CONTEXT_TOKENS: Record<string, number> = {
   "deepseek-reasoner": 300_000,
   // GPT-6 family (1M token window); the 6.1 models advertise 1.05M but are
   // held to the shared 1M API ceiling like the rest of the line.
+  "gpt-6.3-astra": 1_000_000,
+  "gpt-6.2-astra": 1_000_000,
+  "gpt-6.2-sol": 1_000_000,
+  "gpt-6-cyber": 1_000_000,
   "gpt-6.1-sol": 1_000_000,
   "gpt-6.1-terra": 1_000_000,
   "gpt-6-astra": 1_000_000,
@@ -32,6 +36,14 @@ export const DEEPSEEK_CONTEXT_TOKENS: Record<string, number> = {
   "gpt-6-luna": 1_000_000,
   // GPT-5.6 advertises a 1.05M window but is held to a 300K quality cap here
   // (the context meter reads as a fraction of this cap).
+  "gpt-5.5": 1_000_000,
+  "gpt-5.5-pro": 1_000_000,
+  "gpt-5.4": 1_000_000,
+  "gpt-5.4-pro": 1_000_000,
+  "gpt-5.4-mini": 400_000,
+  "gpt-5.2": 400_000,
+  "gpt-5.2-pro": 400_000,
+  "gpt-5.6-cyber": 300_000,
   "gpt-5.6": 300_000,
   "gpt-5.6-sol": 300_000,
   "gpt-5.6-terra": 300_000,

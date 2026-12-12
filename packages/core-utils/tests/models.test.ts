@@ -35,6 +35,28 @@ const NEWEST_ANTIGRAVITY_MODELS = [
   "claude-sonnet-5-5",
 ] as const;
 
+describe("current OpenAI models", () => {
+  it("routes recent text models to OpenAI", () => {
+    for (const model of [
+      "gpt-6.3-astra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6-cyber",
+      "gpt-5.6-cyber",
+      "gpt-5.5",
+      "gpt-5.5-pro",
+      "gpt-5.4",
+      "gpt-5.4-pro",
+      "gpt-5.4-mini",
+      "gpt-5.2",
+      "gpt-5.2-pro",
+    ]) {
+      expect(OPENAI_MODELS).toContain(model);
+      expect(modelOwnerProvider(model)).toBe("openai");
+    }
+  });
+});
+
 describe("modelAcceptsImages", () => {
   it("accepts OpenAI models including GPT-6 family and GPT-5.6 family", () => {
     expect(modelAcceptsImages("gpt-6-astra")).toBe(true);

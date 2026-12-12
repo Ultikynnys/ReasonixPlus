@@ -187,6 +187,29 @@ function writeConfig(fields: Record<string, unknown>, path: string): void {
   );
 }
 
+describe("removed provider configuration", () => {
+  it("preserves legacy credentials and mappings without routing them", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reasonix-legacy-"));
+    const path = join(dir, "config.json");
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          models: { "legacy-model": { provider: "gemini" } },
+          antigravityOAuth: { accessToken: "legacy-token", refreshToken: "refresh", expiresAt: 1 },
+        }),
+      );
+      expect(providerForModel("legacy-model", path)).not.toBe("gemini");
+      saveTheme("auto", path);
+      const saved = readConfig(path);
+      expect(saved.models?.["legacy-model"]).toEqual({ provider: "gemini" });
+      expect(saved.antigravityOAuth?.accessToken).toBe("legacy-token");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("config", () => {
   let dir: string;
   let path: string;

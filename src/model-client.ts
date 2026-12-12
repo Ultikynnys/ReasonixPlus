@@ -4,7 +4,6 @@ import {
   providerSpec,
   stripProviderQualifier,
 } from "@reasonix/core-utils";
-import { resolveGeminiAuth } from "./antigravity-oauth.js";
 import { DeepSeekClient, type DeepSeekClientOptions, type ResolvedTransport } from "./client.js";
 import { resolveCodexTransport } from "./codex-backend.js";
 import {
@@ -81,7 +80,21 @@ const AUTH_RESOLVERS: Readonly<
 const TRANSPORT_RESOLVERS: Readonly<
   Record<ProviderTransportStrategy, (ctx: TransportContext) => TransportResolver | undefined>
 > = {
-  codex: (ctx) => (ctx.standardEndpoint ? () => resolveCodexTransport() : undefined),
+  codex: (ctx) => {
+    if (!ctx.standardEndpoint) return undefined;
+    return async () => {
+      const codex = await resolveCodexTransport();
+      if (codex) return codex;
+      if (!/^gpt-5\.(?:2|4|5)-pro(?:$|-)/.test(ctx.wireModel)) return null;
+      return {
+        endpoint: `${ctx.endpoint.baseUrl}/responses`,
+        headers: {},
+        keepAuth: true,
+        api: "responses" as const,
+        nonStreaming: ctx.wireModel.startsWith("gpt-5.5-pro"),
+      };
+    };
+  },
   // GLM Coding Plan keys are served in the Responses wire format; the
   // chat-completions paths 401 them (client.ts swaps back when a key rejects it).
   "zai-responses": (ctx) => async () => ({
@@ -145,8 +158,6 @@ export function modelClientOptions(opts: ResolvedModelClientOptions): DeepSeekCl
       declaredTransport,
       sessionId: opts.sessionId,
     }),
-    geminiAuthResolver:
-      spec?.client.auth === "gemini-oauth" ? () => resolveGeminiAuth(opts.configPath) : undefined,
   };
 }
 

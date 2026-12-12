@@ -58,7 +58,7 @@
       "env": ["GEMINI_API_KEY"],
       "configKey": "geminiApiKey",
       "label": "Google Gemini API key",
-      "hint": "A key from Google AI Studio. Requests bill to that key's project, independently of Gemini models served by Antigravity sign-in.",
+      "hint": "A key from Google AI Studio. Requests bill to that key's project.",
       "signupUrl": "https://aistudio.google.com/apikey"
     },
     {
