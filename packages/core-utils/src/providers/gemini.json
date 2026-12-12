@@ -16,16 +16,27 @@
   "groupLabelKey": "composer.modelAntigravityGroup",
   "pickerGroup": "antigravity",
   "precedence": 1,
-  "defaultModel": "gemini-3.8-flash-tiered",
+  "defaultModel": "gemini-4-hydrogen-sonar",
   "knownCatalog": true,
   "models": [
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen-sonar",
+    "gemini-4-argon",
     "gemini-3.8-flash-tiered",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
     "claude-sonnet-4-6",
     "claude-opus-4-6-thinking",
     "gpt-oss-120b-medium"
   ],
   "goModels": [],
   "speechModels": [],
+  "modelId": {
+    "labels": {
+      "gemini-4-hydrogen-sonar": "gemini-4-hydrogen"
+    }
+  },
   "vision": { "predicate": "antigravity" },
   "modelFilter": "antigravity",
   "reasoningEfforts": [],

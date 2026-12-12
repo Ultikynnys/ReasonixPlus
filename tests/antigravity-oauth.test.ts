@@ -287,6 +287,7 @@ describe("antigravity-oauth", () => {
       jsonResponse({
         buckets: [
           { modelId: "gemini-3.6-flash-tiered" },
+          { modelId: "gemini-4-hydrogen-sonar" },
           { modelId: "claude-sonnet-4-6" },
           { modelId: "gemini-3.6-flash-tiered" },
           { modelId: "gemini-2.5-pro" },
@@ -308,6 +309,7 @@ describe("antigravity-oauth", () => {
     await expect(fetchAntigravityModels("at", "project-123")).resolves.toEqual([
       { id: "claude-sonnet-4-6", displayName: "claude-sonnet-4-6" },
       { id: "gemini-3.6-flash-tiered", displayName: "gemini-3.6-flash-tiered" },
+      { id: "gemini-4-hydrogen-sonar", displayName: "gemini-4-hydrogen-sonar" },
     ]);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
