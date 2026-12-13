@@ -12,6 +12,7 @@ import { DEFAULT_MAX_RESULT_TOKENS } from "../src/mcp/registry.js";
 const CHEAP = {
   maxResultTokens: DEFAULT_MAX_RESULT_TOKENS,
   compactionTrigger: AUTO_COMPACT_TRIGGER_RATIO,
+  compactionTargetTokens: undefined,
   keepImages: KEEP_LAST_IMAGES,
 };
 
@@ -44,6 +45,13 @@ describe("cost policy", () => {
     expect(policy.maxResultTokens).toBe(1_234);
     // Untouched fields still come from the tier.
     expect(policy.compactionTrigger).toBe(costPolicyFrom({ tier: "premium" }).compactionTrigger);
+    expect(policy.compactionTargetTokens).toBeUndefined();
+  });
+
+  it("carries a declared post-compaction working set", () => {
+    expect(costPolicyFrom({ tier: "premium", compactionTargetTokens: 50_000 })).toMatchObject({
+      compactionTargetTokens: 50_000,
+    });
   });
 
   it("falls back to the standard tier when nothing is declared", () => {
@@ -59,6 +67,8 @@ describe("cost policy", () => {
       expect(providerSpec("deepseek")?.cost.tier).toBe("cheap");
       expect(premium.maxResultTokens).toBeLessThan(cheap.maxResultTokens);
       expect(premium.compactionTrigger).toBeLessThan(cheap.compactionTrigger);
+      expect(premium.compactionTargetTokens).toBe(50_000);
+      expect(cheap.compactionTargetTokens).toBeUndefined();
       expect(premium.keepImages).toBeLessThan(cheap.keepImages);
     },
   );

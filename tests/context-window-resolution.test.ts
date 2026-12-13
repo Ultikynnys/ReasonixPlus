@@ -136,6 +136,62 @@ describe("every other provider", () => {
   });
 });
 
+describe("a plan-billed model", () => {
+  function signIn(): void {
+    writeConfig(
+      { openaiOAuth: { accessToken: "token", refreshToken: "refresh", expiresAt: 0 } },
+      cfgPath,
+    );
+  }
+
+  it("caps the window at the plan working set, below the global override", () => {
+    signIn();
+    expect(resolved("gpt-6.1-terra", 535_000)).toBe(200_000);
+  });
+
+  it("keeps the model window for a static API key", () => {
+    expect(resolved("gpt-6.1-terra", 535_000)).toBe(535_000);
+  });
+
+  it("honors a smaller per-model window under the plan", () => {
+    signIn();
+    writeConfig(
+      {
+        openaiOAuth: { accessToken: "token", refreshToken: "refresh", expiresAt: 0 },
+        modelContextTokens: { "gpt-6.1-terra": 150_000 },
+      },
+      cfgPath,
+    );
+    expect(resolved("gpt-6.1-terra", 535_000)).toBe(150_000);
+  });
+
+  it("does not cap a proxy endpoint that only shares the provider name", () => {
+    signIn();
+    writeConfig(
+      {
+        openaiOAuth: { accessToken: "token", refreshToken: "refresh", expiresAt: 0 },
+        providerSettings: { openai: { baseUrl: "https://proxy.example/v1" } },
+      },
+      cfgPath,
+    );
+    expect(resolved("gpt-6.1-terra", 535_000)).toBe(535_000);
+  });
+
+  it("states the plan budget as the slider's ceiling", () => {
+    signIn();
+    expect(contextWindowBounds("gpt-6.1-terra", cfgPath)).toEqual({
+      min: MIN_CONTEXT_TOKENS,
+      max: 200_000,
+    });
+    // Without a plan credential the control falls back to the API ceiling.
+    writeConfig({}, cfgPath);
+    expect(contextWindowBounds("gpt-6.1-terra", cfgPath)).toEqual({
+      min: MIN_CONTEXT_TOKENS,
+      max: MAX_CONTEXT_TOKENS,
+    });
+  });
+});
+
 describe("the window a control states", () => {
   it("states the total a server owns, not the prompt budget", () => {
     setServerWindow(131_072);

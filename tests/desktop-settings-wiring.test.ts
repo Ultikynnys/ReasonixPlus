@@ -51,4 +51,14 @@ describe("settings_save wiring", () => {
   it("re-emits settings after the pack write, so every tab follows the stored pack", () => {
     expect(fieldBranch("soundPackId")).toContain("emitSettings");
   });
+
+  it("clamps a live trigger through the per-model policy, not the raw saved value", () => {
+    const trigger = fieldBranch("autoCompactTrigger");
+    expect(trigger).toContain("effectiveAutoCompactTrigger(");
+    expect(trigger).not.toContain("autoCompactTriggerRatio: msg.autoCompactTrigger");
+  });
+
+  it("derives the runtime trigger from the same policy", () => {
+    expect(daemonSource).toContain("autoCompactTriggerRatio: effectiveAutoCompactTrigger(");
+  });
 });

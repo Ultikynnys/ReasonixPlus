@@ -1841,11 +1841,20 @@ export function loadEndpointForModel(
   return endpointFor(resolveModelAdmission(model, path, cfg).provider, model, cfg);
 }
 
+/** True when a model hits the provider's declared default endpoint (not a proxy), so
+ *  plan-backed OAuth transports apply. */
+export function isStandardProviderEndpoint(model: string, path?: string): boolean {
+  const provider = providerForModel(model, path);
+  if (!providerSpec(provider)) return false;
+  const declared = providerDefaultEndpoint(provider);
+  if (declared === undefined) return false;
+  return loadEndpointForModel(model, path).baseUrl === declared;
+}
+
 /** True when an OpenAI model hits the provider's declared default endpoint (not a
  *  proxy), so OAuth + the Codex backend transport are applicable. */
 export function isOpenAIStandardEndpoint(model: string, path?: string): boolean {
-  if (providerForModel(model, path) !== "openai") return false;
-  return loadEndpointForModel(model, path).baseUrl === providerDefaultEndpoint("openai");
+  return providerForModel(model, path) === "openai" && isStandardProviderEndpoint(model, path);
 }
 
 /** Endpoint tuple for any catalog entry, routable or catalog-only — discovery
@@ -3151,6 +3160,32 @@ export function saveContextTokens(
     writeConfig(rest, path);
   } else {
     writeConfig({ ...cfg, contextTokens: clamped }, path);
+  }
+}
+
+/** Persist or clear one model's own window. A plan-billed model writes here so its
+ *  budget never rewrites the global cap another provider's chat depends on. */
+export function saveModelContextTokens(
+  model: string,
+  value: number | null | undefined,
+  path: string = defaultConfigPath(),
+): void {
+  const id = model.trim();
+  if (!id) return;
+  const cfg = readConfig(path);
+  const next = { ...(cfg.modelContextTokens ?? {}) };
+  const tokens =
+    typeof value === "number" && Number.isFinite(value) ? clampWindowTokens(value) : undefined;
+  if (tokens === undefined) {
+    delete next[id];
+    delete next[stripProviderQualifier(id)];
+  } else {
+    next[id] = tokens;
+  }
+  if (Object.keys(next).length > 0) writeConfig({ ...cfg, modelContextTokens: next }, path);
+  else {
+    const { modelContextTokens: _drop, ...rest } = cfg;
+    writeConfig(rest, path);
   }
 }
 

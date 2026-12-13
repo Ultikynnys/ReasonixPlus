@@ -212,7 +212,11 @@ describe("providers.json", () => {
     expect(requireProviderSpec("openai").usage).toMatchObject({
       primaryWindow: "wk",
       resetsStyle: "absolute",
+      planContextTokens: 200_000,
     });
+    // A plan that charges per message or per window states its own working set;
+    // providers that never declared one leave the model table in charge.
+    expect(requireProviderSpec("zai").usage.planContextTokens).toBeNull();
     // The free tier must never ask a custom proxy for usage: the address is gated
     // on the hosts this provider declares.
     expect(requireProviderSpec("opencode").usage.urlGate).toBe("declared-hosts");

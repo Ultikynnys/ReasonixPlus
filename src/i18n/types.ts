@@ -291,6 +291,7 @@ export interface TranslationSchema {
     failoverAlreadyFailed: string;
     failoverBackupUnusable: string;
     failoverPromptUnavailable: string;
+    modelSwitchPlanBlocked: string;
     imagePayloadShrunk: string;
     upstreamRefusalRetry: string;
     upstreamRefusalTrimming: string;

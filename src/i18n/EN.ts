@@ -547,6 +547,8 @@ export const EN: TranslationSchema = {
       "Backup model {next} could not be started here: moving on to the next configured backup model.",
     failoverPromptUnavailable:
       "This turn cannot be replayed on {next}: its prompt is no longer the last message in the conversation, because it was compacted away or carried attachments. Send it again to run it on that model.",
+    modelSwitchPlanBlocked:
+      "This chat is on {current}. Start a new chat to use {model}: moving an existing conversation onto a ChatGPT plan model rebuilds its whole prompt cache at full plan price.",
     imagePayloadShrunk:
       "The model provider rejected the request because the attached image(s) made it too large. The images in context were {fate}; the turn is retrying. If you need image detail, load or produce a smaller or cropped image instead of a full-size one.",
     upstreamRefusalRetry:

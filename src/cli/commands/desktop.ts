@@ -203,6 +203,7 @@ import {
   loadMetasoApiKey,
   loadMimoKeyName,
   loadModel,
+  loadModelContextTokens,
   loadOllamaEndpoint,
   loadOllamaGenerationOverrides,
   loadOllamaGenerationSettings,
@@ -261,6 +262,7 @@ import {
   saveMailProvider,
   saveMimoCredential,
   saveModel,
+  saveModelContextTokens,
   saveOllamaGenerationPatch,
   saveOpenAIApiKey,
   saveOpenAIOAuth,
@@ -529,6 +531,7 @@ import {
 import {
   billingContextForModel,
   contextWindowBounds,
+  planContextTokensForModel,
   resolveContextTokens,
   servedWindowTotal,
 } from "../../telemetry/stats.js";
@@ -2147,7 +2150,7 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
       feedbackAudio: loadFeedbackAudio(),
       soundPacks: listSoundPacks(),
       soundPackId: loadSoundPackId(),
-      contextTokens: servedWindowTotal(tab.currentModel) ?? tab.ctxMaxOverride ?? null,
+      contextTokens: planContextSetting(tab.currentModel, tab.ctxMaxOverride),
       contextTokensBounds: contextWindowBounds(tab.currentModel),
       // The session's frozen capability: it is what the composer's subagent model
       // picker hides behind.
@@ -6557,10 +6560,49 @@ function tabCtxMaxOverride(tab: Tab): number | undefined {
   );
 }
 
-/** The context slider states one window per tab. A provider that serves its own window
- *  (`--ctx-size`) keeps it in its own setting, and the learned entry follows so the new
- *  value applies at once; every other model writes the global cap. */
+/** A plan model clamps the user's trigger to the provider's cost policy, the way
+ *  Codex clamps to 90% of its window: a quota-billed request never grows to the edge
+ *  of the working set. A stricter user trigger is kept, never raised. */
+export function planAutoCompactTrigger(
+  saved: number,
+  providerTrigger: number,
+  planBilled: boolean,
+): number {
+  return planBilled ? Math.min(saved, providerTrigger) : saved;
+}
+
+/** The trigger a tab actually runs: resolves the billing context and the provider's
+ *  cost policy, so the build path and the settings path cannot disagree. A cleared
+ *  setting falls back to the provider's trigger, matching a runtime rebuild. */
+function effectiveAutoCompactTrigger(model: string, saved: number | null): number {
+  const policy = costPolicyForModel(model);
+  return planAutoCompactTrigger(
+    saved ?? policy.compactionTrigger,
+    policy.compactionTrigger,
+    planContextTokensForModel(model) !== undefined,
+  );
+}
+
+/** The context slider's stored value: a plan-billed model owns a per-model entry
+ *  clamped to the plan budget, and null means it inherits that budget. */
+function planContextSetting(model: string, ctxMaxOverride: number | undefined): number | null {
+  const cap = planContextTokensForModel(model);
+  if (cap === undefined) return servedWindowTotal(model) ?? ctxMaxOverride ?? null;
+  const modelCap = loadModelContextTokens(model);
+  return modelCap === undefined ? null : Math.min(modelCap, cap);
+}
+
+/** The context slider states one window per tab. A server-owned window keeps its own
+ *  setting, a plan-billed model keeps a per-model entry, and every other model writes
+ *  the global cap. */
 function applyTabWindow(tab: Tab, value: number | null): void {
+  if (planContextTokensForModel(tab.currentModel) !== undefined) {
+    const bounds = contextWindowBounds(tab.currentModel);
+    const tokens =
+      value === null ? null : Math.min(bounds.max, Math.max(bounds.min, Math.floor(value)));
+    saveModelContextTokens(tab.currentModel, tokens);
+    return;
+  }
   const spec = providerSpec(providerForModel(tab.currentModel));
   const context = spec?.context;
   if (!spec || !context) {
@@ -6588,6 +6630,7 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
   const ep = loadEndpointForModel(tab.currentModel);
   const provider = providerForModel(tab.currentModel);
   const costPolicy = costPolicyForModel(tab.currentModel);
+  const planBilled = planContextTokensForModel(tab.currentModel) !== undefined;
   const isOpenAI = isOpenAIStandardEndpoint(tab.currentModel);
   const log = createLogger("desktop");
   if (isOpenAI) {
@@ -6634,12 +6677,18 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
     turnFloor: tab.runtime?.loop.currentTurn ?? 0,
     reasoningEffort,
     maxOutputTokens: loadMaxOutputTokens(),
-    // Retention caps come from the provider's declared cost tier; a saved
-    // trigger ratio still wins over the tier's suggestion.
+    // Retention caps come from the provider's declared cost tier; the saved trigger
+    // wins except on a plan model, which clamps it to the tier's trigger.
     maxResultTokens: costPolicy.maxResultTokens,
     keepImages: costPolicy.keepImages,
+    // The declared target is a plan working set: API-key traffic pays per token and
+    // keeps the tier's window fraction instead.
+    compactionTargetTokens: planBilled ? costPolicy.compactionTargetTokens : undefined,
     autoCompact: loadAutoCompact(),
-    autoCompactTriggerRatio: loadAutoCompactTrigger(undefined, costPolicy.compactionTrigger),
+    autoCompactTriggerRatio: effectiveAutoCompactTrigger(
+      tab.currentModel,
+      loadAutoCompactTrigger(undefined, costPolicy.compactionTrigger),
+    ),
     repetitionGuardEnabled: loadRepetitionGuardEnabled(),
     // The reviewer is an ordinary child spawn, so the loop only owes it a turn-end
     // call. The host reads both the toggle and the session's frozen subagent flag
@@ -6681,6 +6730,7 @@ function subagentLoopOptionsFor(
         CacheFirstLoop,
         | "ctxMaxOverride"
         | "autoCompactTriggerRatio"
+        | "compactionTargetTokens"
         | "maxOutputTokens"
         | "maxResultTokens"
         | "keepImages"
@@ -6692,6 +6742,7 @@ function subagentLoopOptionsFor(
   return {
     ctxMaxOverride: loop?.ctxMaxOverride,
     autoCompactTriggerRatio: loop?.autoCompactTriggerRatio,
+    compactionTargetTokens: loop?.compactionTargetTokens,
     maxOutputTokens: loop?.maxOutputTokens,
     maxResultTokens: loop?.maxResultTokens,
     keepImages: loop?.keepImages,
@@ -6835,15 +6886,35 @@ async function runAdversarialReview(
  *  follows the chat when it sits on the provider being left. */
 const FAILOVER_SWITCH = { persistDefault: false, followSubagentPin: true } as const;
 
+/** The little of a tab the plan-entry rule needs, so a test can state it without a runtime. */
+export interface PlanSwitchState {
+  currentModel: string;
+  currentSession: string;
+  runtime: { loop: { log: { length: number } } } | null;
+}
+
+/** A ChatGPT plan model must start its own cache. Moving a conversation that already
+ *  belongs to another model onto plan billing rewrites every token into that model's
+ *  cache on the first request at the full uncached price, so the switch is refused. */
+export function planModelSwitchBlocked(tab: PlanSwitchState, next: string): boolean {
+  if (planContextTokensForModel(next) === undefined) return false;
+  if (next === tab.currentModel) return false;
+  if ((tab.runtime?.loop.log.length ?? 0) > 0) return true;
+  return tab.currentSession !== "" && !sessionIsEmpty(tab.currentSession);
+}
+
 /** Switch a tab's model in place, rolling everything back if the rebuild throws; never
- *  aborts a turn. `persistDefault` writes the global default too, and `followSubagentPin`
- *  (failover only) moves the session's subagent pin with the chat. */
+ *  aborts a turn. `persistDefault` writes the global default too, `followSubagentPin`
+ *  (failover only) moves the subagent pin, and `restore` skips the plan-cache guard. */
 function applyTabModel(
   tab: Tab,
   next: string,
-  opts: { persistDefault: boolean; followSubagentPin?: boolean },
+  opts: { persistDefault: boolean; followSubagentPin?: boolean; restore?: boolean },
 ): void {
   const prevModel = tab.currentModel;
+  if (!opts.restore && planModelSwitchBlocked(tab, next)) {
+    throw new Error(t("loop.modelSwitchPlanBlocked", { current: prevModel, model: next }));
+  }
   const prevSubagent = tab.currentSubagentModel;
   const prevSystem = tab.system;
   tab.currentModel = next;
@@ -6908,7 +6979,7 @@ function switchTabModel(tab: Tab, model: string): { started: boolean; error: unk
 function restoreTabModel(tab: Tab, model: string, why: string): boolean {
   if (tab.currentModel === model) return true;
   try {
-    applyTabModel(tab, model, FAILOVER_SWITCH);
+    applyTabModel(tab, model, { ...FAILOVER_SWITCH, restore: true });
     return true;
   } catch (err) {
     process.stderr.write(`reasonix: ${why} (${model}) failed — ${messageOf(err)}\n`);
@@ -11780,7 +11851,12 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         if (msg.autoCompactTrigger !== undefined) {
           saveAutoCompactTrigger(msg.autoCompactTrigger);
           for (const openTab of tabs.values()) {
-            openTab.runtime?.loop.configure({ autoCompactTriggerRatio: msg.autoCompactTrigger });
+            openTab.runtime?.loop.configure({
+              autoCompactTriggerRatio: effectiveAutoCompactTrigger(
+                openTab.currentModel,
+                msg.autoCompactTrigger,
+              ),
+            });
             emitSettings(openTab);
           }
         }
@@ -11901,21 +11977,35 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         if (msg.model !== undefined) {
           const next = msg.model.trim();
           if (next && next !== tab.currentModel) {
-            // Release a running turn before the rebuild. The in-flight runTurn
-            // captured the previous runtime, so it keeps driving the old
-            // loop/client and never adopts the new model; a wedged request then
-            // holds the turn (and every queued send behind it) until the
-            // client's 11-min timeout. Abort BEFORE the rebuild so the OLD loop
-            // is the one stopped, and WITHOUT the `switching` flag so the
-            // turn's $turn_complete still lands and the FE settles + drains.
-            if (tab.aborter) {
-              releasedTurn = true;
-              abortTurn(tab, desktopUserAbortLoopOptions());
+            if (planModelSwitchBlocked(tab, next)) {
+              emit(
+                {
+                  type: "$notice",
+                  text: t("loop.modelSwitchPlanBlocked", {
+                    current: tab.currentModel,
+                    model: next,
+                  }),
+                  severity: "warning",
+                },
+                tab.id,
+              );
+            } else {
+              // Release a running turn before the rebuild. The in-flight runTurn
+              // captured the previous runtime, so it keeps driving the old
+              // loop/client and never adopts the new model; a wedged request then
+              // holds the turn (and every queued send behind it) until the
+              // client's 11-min timeout. Abort BEFORE the rebuild so the OLD loop
+              // is the one stopped, and WITHOUT the `switching` flag so the
+              // turn's $turn_complete still lands and the FE settles + drains.
+              if (tab.aborter) {
+                releasedTurn = true;
+                abortTurn(tab, desktopUserAbortLoopOptions());
+              }
+              // applyTabModel rolls the tab back to the previous model if the
+              // rebuild throws, so the UI never shows a model the daemon never
+              // built a runtime for.
+              applyTabModel(tab, next, { persistDefault: true });
             }
-            // applyTabModel rolls the tab back to the previous model if the
-            // rebuild throws, so the UI never shows a model the daemon never
-            // built a runtime for.
-            applyTabModel(tab, next, { persistDefault: true });
           }
         }
         emitSettings(tab, { turnReleased: releasedTurn });

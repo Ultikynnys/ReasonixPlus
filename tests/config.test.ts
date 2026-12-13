@@ -54,6 +54,7 @@ import {
   loadMimoApiKey,
   loadMimoKeyName,
   loadModel,
+  loadModelContextTokens,
   loadMouseWheelRows,
   loadOllamaGenerationOverrides,
   loadOllamaGenerationSettings,
@@ -94,6 +95,7 @@ import {
   saveEditMode,
   saveFeedbackAudio,
   saveModel,
+  saveModelContextTokens,
   saveOllamaGenerationPatch,
   saveOpenAIApiKey,
   saveOpenAIOAuth,
@@ -1148,6 +1150,18 @@ describe("config", () => {
 
     saveContextTokens(null, path);
     expect(readConfig(path).contextTokens).toBeUndefined();
+  });
+
+  it("saveModelContextTokens writes and clears one model without touching the global cap", () => {
+    saveContextTokens(535_000, path);
+    saveModelContextTokens("gpt-6.1-terra", 150_000, path);
+    expect(loadModelContextTokens("gpt-6.1-terra", path)).toBe(150_000);
+    expect(readConfig(path).contextTokens).toBe(535_000);
+    expect(loadModelContextTokens("deepseek-flash", path)).toBeUndefined();
+
+    saveModelContextTokens("gpt-6.1-terra", null, path);
+    expect(loadModelContextTokens("gpt-6.1-terra", path)).toBeUndefined();
+    expect(readConfig(path).modelContextTokens).toBeUndefined();
   });
 
   describe("duplicate session settings", () => {

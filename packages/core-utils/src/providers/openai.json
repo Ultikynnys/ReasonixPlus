@@ -93,7 +93,7 @@
     "promptCacheKey": true
   },
   "billing": { "kind": "usd-unless-oauth", "schedule": null },
-  "cost": { "tier": "premium" },
+  "cost": { "tier": "premium", "compactionTargetTokens": 50000 },
   "usage": {
     "probe": "codex-oauth",
     "urls": [
@@ -102,7 +102,8 @@
     ],
     "primaryWindow": "wk",
     "resetsStyle": "absolute",
-    "minIntervalSeconds": 300
+    "minIntervalSeconds": 300,
+    "planContextTokens": 200000
   },
   "strings": {
     "notConfigured": "Not configured yet — add an OpenAI key or sign in with ChatGPT (Settings → OpenAI) first.",

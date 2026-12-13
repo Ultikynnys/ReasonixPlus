@@ -256,6 +256,9 @@ export interface CacheFirstLoopOptions {
   /** Fraction of the context window at which auto-compaction fires. Defaults
    *  to AUTO_COMPACT_TRIGGER_RATIO; clamped to [0.5, 0.95]. */
   autoCompactTriggerRatio?: number;
+  /** Request budget a fold leaves behind, when the provider declares one. Undefined
+   *  settles at COMPACT_TARGET_RATIO of the window. */
+  compactionTargetTokens?: number;
   session?: string;
   /** PreToolUse + PostToolUse only — UserPromptSubmit / Stop live at the App boundary. */
   hooks?: ResolvedHook[];
@@ -386,6 +389,8 @@ export class CacheFirstLoop {
   readonly maxResultTokens: number;
   /** Image parts resent with each request, resolved from the cost policy. */
   readonly keepImages: number;
+  /** Post-compaction request budget, when the provider declares one. */
+  readonly compactionTargetTokens: number | undefined;
   /** Context-window cap override (tokens) — mutable via configure(); undefined = per-model default. */
   ctxMaxOverride: number | undefined;
   /** Pre-turn auto-compaction toggle. */
@@ -528,6 +533,11 @@ export class CacheFirstLoop {
     this.maxOutputTokens = opts.maxOutputTokens;
     this.maxResultTokens = opts.maxResultTokens ?? DEFAULT_MAX_RESULT_TOKENS;
     this.keepImages = opts.keepImages ?? KEEP_LAST_IMAGES;
+    this.compactionTargetTokens =
+      typeof opts.compactionTargetTokens === "number" &&
+      Number.isFinite(opts.compactionTargetTokens)
+        ? Math.max(1_000, Math.round(opts.compactionTargetTokens))
+        : undefined;
     this._unattended = opts.unattended === true;
     this._onAuxiliaryOutput = opts.onAuxiliaryOutput;
     this._planContext = opts.planContext !== false;
@@ -1422,10 +1432,13 @@ export class CacheFirstLoop {
     const signal = opts.signal ?? this._turnAbort.signal;
     const events: LoopEvent[] = [];
     const ctxMax = resolveContextTokens(this.model, this.ctxMaxOverride);
+    // A declared target may tighten the default fold, never widen it: on a lowered
+    // per-model window a fixed target above the trigger would fold nothing at all.
+    const defaultTarget = Math.max(1_000, Math.round(ctxMax * COMPACT_TARGET_RATIO));
     const requestTarget =
       opts.targetTokens !== undefined
         ? Math.max(1_000, Math.round(opts.targetTokens))
-        : Math.max(1_000, Math.round(ctxMax * COMPACT_TARGET_RATIO));
+        : Math.min(defaultTarget, this.compactionTargetTokens ?? defaultTarget);
     const targetTokens = this.logBudgetFor(requestTarget);
     // Snapshot boundary: the summarizer call below yields the event loop, and
     // a streaming turn can append to the log while it runs. The fold is

@@ -98,6 +98,8 @@ export interface ChildLoopConfig {
   ctxMaxOverride: number | undefined;
   /** Auto-compaction trigger fraction (the loop clamps it to [0.5, 0.95]). */
   autoCompactTriggerRatio: number | undefined;
+  /** Post-compaction request budget, inherited from the parent's cost policy. */
+  compactionTargetTokens: number | undefined;
   /** Per-response output cap (`max_tokens`); undefined = no cap. */
   maxOutputTokens: number | undefined;
   /** Per-tool-result token cap from the parent's cost policy. */
@@ -137,6 +139,7 @@ export function childLoopOptions(
   return {
     ctxMaxOverride: inherited?.ctxMaxOverride,
     autoCompactTriggerRatio: inherited?.autoCompactTriggerRatio,
+    compactionTargetTokens: inherited?.compactionTargetTokens,
     maxOutputTokens: inherited?.maxOutputTokens ?? defaults.maxOutputTokens,
     maxResultTokens: inherited?.maxResultTokens ?? defaults.maxResultTokens,
     keepImages: inherited?.keepImages ?? defaults.keepImages,

@@ -12,6 +12,9 @@ export interface CostPolicy {
   maxResultTokens: number;
   /** Fraction of the context window that triggers auto-compaction. */
   compactionTrigger: number;
+  /** Request budget the fold leaves behind, when the provider declares one. A value
+   *  above the tier's window fraction is capped there by the loop. */
+  compactionTargetTokens: number | undefined;
   /** Image parts resent with each request. */
   keepImages: number;
 }
@@ -22,10 +25,21 @@ const TIER_POLICY: Record<ProviderCostTier, CostPolicy> = {
   cheap: {
     maxResultTokens: DEFAULT_MAX_RESULT_TOKENS,
     compactionTrigger: AUTO_COMPACT_TRIGGER_RATIO,
+    compactionTargetTokens: undefined,
     keepImages: KEEP_LAST_IMAGES,
   },
-  standard: { maxResultTokens: 6_000, compactionTrigger: 0.75, keepImages: 3 },
-  premium: { maxResultTokens: 4_000, compactionTrigger: 0.6, keepImages: 2 },
+  standard: {
+    maxResultTokens: 6_000,
+    compactionTrigger: 0.75,
+    compactionTargetTokens: undefined,
+    keepImages: 3,
+  },
+  premium: {
+    maxResultTokens: 4_000,
+    compactionTrigger: 0.6,
+    compactionTargetTokens: undefined,
+    keepImages: 2,
+  },
 };
 
 /** The tier's numbers, with any per-provider override applied. Takes the parsed
@@ -37,6 +51,7 @@ export function costPolicyFrom(cost?: ProviderCostSpec): CostPolicy {
   return {
     maxResultTokens: cost?.toolResultTokens ?? tier.maxResultTokens,
     compactionTrigger: cost?.compactionTrigger ?? tier.compactionTrigger,
+    compactionTargetTokens: cost?.compactionTargetTokens,
     keepImages: cost?.keepImages ?? tier.keepImages,
   };
 }

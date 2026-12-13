@@ -1319,6 +1319,7 @@ describe("inherited loop options", () => {
     expect(childLoopOptions(undefined, defaults)).toEqual({
       ctxMaxOverride: undefined,
       autoCompactTriggerRatio: undefined,
+      compactionTargetTokens: undefined,
       maxOutputTokens: 8_192,
       hooks: undefined,
       hookCwd: undefined,
@@ -1329,6 +1330,7 @@ describe("inherited loop options", () => {
         {
           ctxMaxOverride: 300_000,
           autoCompactTriggerRatio: 0.5,
+          compactionTargetTokens: 50_000,
           maxOutputTokens: 1_024,
           hooks: [],
           hookCwd: "C:/ws",
@@ -1338,6 +1340,7 @@ describe("inherited loop options", () => {
     ).toEqual({
       ctxMaxOverride: 300_000,
       autoCompactTriggerRatio: 0.5,
+      compactionTargetTokens: 50_000,
       maxOutputTokens: 1_024,
       hooks: [],
       hookCwd: "C:/ws",

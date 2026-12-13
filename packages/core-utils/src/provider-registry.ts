@@ -275,6 +275,10 @@ export interface ProviderCostSpec {
   toolResultTokens?: number;
   /** Fraction of the context window at which auto-compaction fires. */
   compactionTrigger?: number;
+  /** Post-compaction request budget in tokens. A plan harness resends this budget on
+   *  every tool round, so it is kept near the recent tail other agents preserve. Absent,
+   *  or above the tier's window fraction, leaves that fraction in charge. */
+  compactionTargetTokens?: number;
   /** Image parts re-sent with each request. */
   keepImages?: number;
 }
@@ -498,6 +502,10 @@ export interface ProviderUsageSpec {
   /** What the chip shows when the probe reports no percentages (default
    *  `windows`: a dash). */
   measures: ProviderUsageMeasures;
+  /** Largest input a plan-billed request may carry, in tokens. A plan harness
+   *  resends history on every tool round, so this is the working set that keeps
+   *  one turn from draining the plan; null leaves the model table in charge. */
+  planContextTokens: number | null;
 }
 
 /** Provider-specific UI copy. Every key is optional: a missing key falls back to the
@@ -846,6 +854,10 @@ function parseUsage(value: unknown, where: string): ProviderUsageSpec {
       USAGE_MEASURES,
       `${where}.measures`,
     ),
+    planContextTokens:
+      raw.planContextTokens === null || raw.planContextTokens === undefined
+        ? null
+        : positiveInteger(raw.planContextTokens, `${where}.planContextTokens`),
   };
 }
 
@@ -1032,6 +1044,14 @@ function parseCost(value: unknown, where: string): ProviderCostSpec {
       ? {}
       : {
           compactionTrigger: fractionOfWindow(raw.compactionTrigger, `${where}.compactionTrigger`),
+        }),
+    ...(raw.compactionTargetTokens === undefined
+      ? {}
+      : {
+          compactionTargetTokens: positiveInteger(
+            raw.compactionTargetTokens,
+            `${where}.compactionTargetTokens`,
+          ),
         }),
     ...(raw.keepImages === undefined
       ? {}

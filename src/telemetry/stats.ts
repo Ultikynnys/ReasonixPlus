@@ -2,6 +2,7 @@ import { type ProviderSpec, providerSpec, stripProviderQualifier } from "@reason
 import type { Usage } from "../client.js";
 import {
   type ModelProvider,
+  isStandardProviderEndpoint,
   loadEndpointForModel,
   loadModelContextTokens,
   loadProviderSetting,
@@ -113,11 +114,35 @@ export function servedWindowTotal(
 }
 
 /** The range a context-window control may state: a server-owned window is not bound by
- *  the 128K cloud floor. */
-export function contextWindowBounds(model: string): { min: number; max: number } {
-  return providerSpec(providerForModel(model))?.context
-    ? { min: SMALLEST_WINDOW_TOKENS, max: LARGEST_WINDOW_TOKENS }
-    : { min: MIN_CONTEXT_TOKENS, max: MAX_CONTEXT_TOKENS };
+ *  the 128K cloud floor, and a plan budget is the largest working set its control offers. */
+export function contextWindowBounds(model: string, path?: string): { min: number; max: number } {
+  if (providerSpec(providerForModel(model, path))?.context) {
+    return { min: SMALLEST_WINDOW_TOKENS, max: LARGEST_WINDOW_TOKENS };
+  }
+  const planCap = planContextTokensForModel(model, path);
+  if (planCap !== undefined) {
+    return {
+      min: MIN_CONTEXT_TOKENS,
+      max: Math.max(MIN_CONTEXT_TOKENS, Math.min(MAX_CONTEXT_TOKENS, planCap)),
+    };
+  }
+  return { min: MIN_CONTEXT_TOKENS, max: MAX_CONTEXT_TOKENS };
+}
+
+/** A plan's working-set budget, when the model is billed against that plan on the
+ *  provider's own endpoint. A static key, a proxy, or a metered provider returns
+ *  undefined: only traffic the provider accounts against the plan earns the cap. */
+export function planContextTokensForModel(model: string, path?: string): number | undefined {
+  // A test run must not resolve the user's real plan credentials unless it names
+  // its own config: fixtures stay hermetic, like the learned-window store.
+  if (path === undefined && process.env.VITEST === "true" && !process.env.REASONIX_CONFIG?.trim()) {
+    return undefined;
+  }
+  const provider = providerForModel(model, path);
+  const cap = providerSpec(provider)?.usage.planContextTokens;
+  if (cap === null || cap === undefined) return undefined;
+  if (billingContextForModel(model, path).kind !== "quota") return undefined;
+  return isStandardProviderEndpoint(model, path) ? cap : undefined;
 }
 
 /** The effective context cap for a model. A provider that declares a server-owned window
@@ -127,6 +152,19 @@ export function resolveContextTokens(
   model: string,
   configured?: number,
   opts: ResolveContextTokensOptions = {},
+): number {
+  const window = resolveWindowTokens(model, configured, opts);
+  const planCap = planContextTokensForModel(model, opts.path);
+  return planCap === undefined ? window : Math.min(window, planCap);
+}
+
+/** Window resolution before the plan ceiling: a server-owned window outranks everything,
+ *  then a per-model override, a learned window for a model the table cannot place, the
+ *  configured override, then the table. */
+function resolveWindowTokens(
+  model: string,
+  configured: number | undefined,
+  opts: ResolveContextTokensOptions,
 ): number {
   const learned = learnedContextTokens(model, opts.now, opts.windowsPath);
   const provider = providerForModel(model);

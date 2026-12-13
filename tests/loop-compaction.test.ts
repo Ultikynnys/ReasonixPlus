@@ -6,8 +6,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeepSeekClient } from "../src/client.js";
+import { writeConfig } from "../src/config.js";
 import { Eventizer } from "../src/core/eventize.js";
 import { EventType } from "../src/core/events.js";
+import { costPolicyForModel } from "../src/cost-policy.js";
 import { CacheFirstLoop } from "../src/loop.js";
 import { COMPACTION_SUMMARY_PREFIX, DROPPED_WORK_NOTICE_PREFIX } from "../src/loop/compaction.js";
 import { buildCompactionRequest, buildVerificationRequest } from "../src/loop/compaction.js";
@@ -39,6 +41,26 @@ function seedLogTo(loop: CacheFirstLoop, minTokens: number, marker: string): voi
       tool_call_id: id,
       content: `output line for ${marker} ${n}\n`.repeat(120),
     });
+  }
+}
+
+/** Like `seedLogTo`, but each round opens with a user prompt and ends in a plain answer,
+ *  so the fold's spare target budget has older work to keep beyond the recent tail. */
+function seedFinalsTo(loop: CacheFirstLoop, minTokens: number, marker: string): void {
+  for (let n = 0; n < 4_000 && estimateConversationTokens(loop.log.entries) < minTokens; n++) {
+    const id = `${marker}-${n}`;
+    loop.log.append({ role: "user", content: `phase ${marker} ${n}` });
+    loop.log.append({
+      role: "assistant",
+      content: "",
+      tool_calls: [call(id, "run_command", { command: `echo ${marker} ${n}` })],
+    });
+    loop.log.append({
+      role: "tool",
+      tool_call_id: id,
+      content: `output line for ${marker} ${n}\n`.repeat(20),
+    });
+    loop.log.append({ role: "assistant", content: `Finished step ${marker} ${n}.\n`.repeat(20) });
   }
 }
 
@@ -466,6 +488,94 @@ describe("compaction_start eventize mapping", () => {
 });
 
 void homedir;
+
+describe("plan-billed context budget", () => {
+  async function withPlanConfig(run: () => Promise<void>): Promise<void> {
+    const tmp = mkdtempSync(join(tmpdir(), "reasonix-plan-cap-"));
+    const configPath = join(tmp, "config.json");
+    writeConfig(
+      { openaiOAuth: { accessToken: "token", refreshToken: "refresh", expiresAt: 0 } },
+      configPath,
+    );
+    vi.stubEnv("REASONIX_CONFIG", configPath);
+    try {
+      await run();
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  function planLoop(client: DeepSeekClient, trigger?: number): CacheFirstLoop {
+    return new CacheFirstLoop({
+      client,
+      prefix: new ImmutablePrefix({ system: "s" }),
+      stream: false,
+      model: "gpt-6.1-terra",
+      ctxMaxOverride: 535_000,
+      compactionTargetTokens: costPolicyForModel("gpt-6.1-terra").compactionTargetTokens,
+      ...(trigger !== undefined ? { autoCompactTriggerRatio: trigger } : {}),
+    });
+  }
+
+  it("folds a plan-billed model below the plan working set", async () => {
+    await withPlanConfig(async () => {
+      const client = makeFakeClient([
+        { content: "plan summary" },
+        { content: "plan summary" },
+      ]).client;
+      const loop = planLoop(client);
+      seedLogTo(loop, 250_000, "plan");
+      expect(loop.getContextTokens()).toBeGreaterThan(200_000);
+
+      const outcome = await loop.compactNow({ trigger: "manual" });
+
+      expect(outcome.status).toBe("done");
+      expect(outcome.tokensAfter!).toBeLessThan(60_000);
+    });
+  });
+
+  it("caps a declared target at the default fraction when it asks for more", async () => {
+    const client = makeFakeClient([
+      { content: "small-window summary" },
+      { content: "small-window summary" },
+    ]).client;
+    const loop = new CacheFirstLoop({
+      client,
+      prefix: new ImmutablePrefix({ system: "s" }),
+      stream: false,
+      model: "gpt-6.1-terra",
+      ctxMaxOverride: 60_000,
+      compactionTargetTokens: 100_000,
+    });
+    // The explicit 60K override resolves to the 128K floor, so the default fold is
+    // 55% of 128K (70.4K); the declared 100K must not widen it.
+    seedFinalsTo(loop, 200_000, "small-window");
+
+    const outcome = await loop.compactNow({ trigger: "manual" });
+
+    expect(outcome.status).toBe("done");
+    expect(outcome.tokensAfter!).toBeGreaterThan(50_000);
+    expect(outcome.tokensAfter!).toBeLessThan(80_000);
+  });
+
+  it("fires pre-turn against the plan cap even at a 0.95 trigger", async () => {
+    await withPlanConfig(async () => {
+      const fake = makeFakeClient([
+        { content: "rolling summary" },
+        { content: "rolling summary verified" },
+        { content: "final answer" },
+      ]);
+      const loop = planLoop(fake.client, 0.95);
+      seedLogTo(loop, 200_000, "plan-auto");
+
+      const events = await drain(loop.step("continue please"));
+
+      expect(events.find((e) => e.role === "compaction_start")?.compactionTrigger).toBe("auto");
+      expect(loop.getContextTokens()).toBeLessThan(70_000);
+    });
+  });
+});
 
 describe("compaction request budgets", () => {
   const planFor = (messages: ChatMessage[]): CompactionPlan => ({

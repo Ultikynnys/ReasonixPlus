@@ -221,8 +221,14 @@ describe("failover wiring — structural invariants in the daemon", () => {
     // The switch itself is defined once, so every failover (mid-turn and at chat start)
     // shares the session-scoped shape rather than spelling out its own options: the two
     // helpers are the only applyTabModel callers that take FAILOVER_SWITCH, and the turn
-    // body cannot reach a model change any other way.
-    expect(src.match(/applyTabModel\(tab, model, FAILOVER_SWITCH\)/g)?.length).toBe(2);
+    // body cannot reach a model change any other way. A restore re-enters a model this
+    // turn already had, so it carries the one extra flag that skips the plan-cache guard.
+    const autoSwitches =
+      src.match(
+        /applyTabModel\(tab, model, (?:FAILOVER_SWITCH|\{ \.\.\.FAILOVER_SWITCH, restore: true \})\)/g,
+      ) ?? [];
+    expect(autoSwitches).toHaveLength(2);
+    expect(autoSwitches.filter((call) => call.includes("restore: true"))).toHaveLength(1);
     expect(body).not.toContain("applyTabModel(");
     expect(body).not.toContain("persistDefault:");
   });

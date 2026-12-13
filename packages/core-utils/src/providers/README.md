@@ -262,13 +262,34 @@ the same request costs very different money depending on the answer:
 | `standard` | Ordinary input pricing, tuned to the built-in defaults |
 | `premium` | Every resent byte is real money, so the loop retains less |
 
-`src/cost-policy.ts` maps the tier to three numbers: the per-tool-result token cap,
-the auto-compaction trigger, and how many image parts are resent. A provider that
-needs to differ from its tier overrides any of them in the same block:
+`src/cost-policy.ts` maps the tier to four numbers: the per-tool-result token cap,
+the auto-compaction trigger, the post-compaction request budget, and how many image
+parts are resent. A provider that needs to differ from its tier overrides any of
+them in the same block:
 
 ```json
-"cost": { "tier": "premium", "toolResultTokens": 3000, "compactionTrigger": 0.55 }
+"cost": {
+  "tier": "premium",
+  "toolResultTokens": 3000,
+  "compactionTrigger": 0.55,
+  "compactionTargetTokens": 50000
+}
 ```
+
+`compactionTargetTokens` is the request budget a fold leaves behind. Without it the
+fold settles at 55% of the window, which is generous for a cheap provider but keeps
+half a large plan window resending on every tool round. A quota-billed provider
+sets a value near the recent tail other agents preserve (Codex CLI keeps about
+20,000 tokens of user messages; OpenCode keeps 15,000). OpenAI declares 50,000 for
+plan-billed traffic; API-key traffic pays per token and keeps the tier ratio. The
+declared target is a ceiling, not a floor: the loop never leaves more than the
+tier's 55% window fraction behind, so lowering the per-model context also lowers
+the fold.
+
+For plan-billed traffic the host also clamps the user's auto-compaction trigger to
+`compactionTrigger`, the way Codex clamps to 90% of its window. A saved 0.95 can
+otherwise let a request grow to the edge of the plan budget. A stricter user trigger
+is kept; the clamp never raises one.
 
 Precedence is user setting, then the provider's value, then the tier default, so a
 declared number never overrides a deliberate choice the user made.
@@ -298,6 +319,13 @@ the address is data, so a provider moving its usage API is a JSON edit.
 | `primaryWindow` | Window whose "% left" fills `{left}` in the chip copy; `null` (default) means the first window the payload reports |
 | `resetsStyle` | How a reset time reads: `relative` ("resets in 2h 15m", the default) or `absolute` (the locale date-time the API reports) |
 | `measures` | What the chip shows when the probe reports no percentages: `windows` (default, a dash) or `plan` (the plan's name, for a provider whose percentages need a second credential) |
+| `planContextTokens` | Largest input a plan-billed request may carry, in tokens. The loop compacts before it, so one agent turn re-sending a large history cannot drain the plan; omitted or `null` leaves the model table in charge |
+
+`planContextTokens` is a hard working-set ceiling for a plan, not a model window: it
+applies only while the provider bills the request against that plan and the request
+goes to the provider's own endpoint (a static key, a proxy, or a metered provider
+keeps the model table's window). OpenAI declares 200,000 tokens, below the Codex
+backend's 272,000 input cap and the 272K point where GPT-5.5 prices double.
 
 Each reader normalizes its own payload into one shape, `ProviderUsage`: a plan
 label plus ordered windows carrying a label, % left, reset time and an optional
@@ -357,9 +385,9 @@ Objects:
 | `settingsPanel` | panel name or null | Bespoke behavior panel the settings card renders above its fields |
 | `usable` | `apiKey`, `keylessLocal`, `baseUrl`, `always` | Ways the model can run right now; `baseUrl` accepts any user-declared endpoint without a key |
 | `billing` | `kind`, `schedule`, `peakModels`, `prices`, `balance` | Peak/off-peak calendar and token prices (see Peak hours) and the account-balance endpoint |
-| `cost` | `tier`, `toolResultTokens`, `compactionTrigger`, `keepImages` | Relative token cost and the retention caps it implies (see Cost tier) |
+| `cost` | `tier`, `toolResultTokens`, `compactionTrigger`, `compactionTargetTokens`, `keepImages` | Relative token cost and the retention caps it implies (see Cost tier) |
 | `context` | `setting`, `outputReserve`, `defaultTokens` | A server-owned context window: the declared setting holds the total, the reserve is subtracted for the prompt budget, and `defaultTokens` applies while the setting is unset |
-| `usage` | `probe`, `urls`, `urlBase`, `urlGate`, `minIntervalSeconds`, `primaryWindow`, `resetsStyle` | Where plan usage is published (see Usage) |
+| `usage` | `probe`, `urls`, `urlBase`, `urlGate`, `minIntervalSeconds`, `primaryWindow`, `resetsStyle`, `measures`, `planContextTokens` | Where plan usage is published and the working set its billing can afford (see Usage) |
 | `routing` | `staticCatalog`, `discoveredCatalog`, `checkedLast`, `foreignCatalog`, `modelScheme`, `qualifyModels` | How a bare model id reaches this provider; `qualifyModels` keeps `<provider>/` on every picker row of a provider that owns its catalog |
 | `discovery` | `strategy`, `listField`, `idField`, `excludeSpeech`, `visionField` | Where the live catalog comes from and how to read it |
 | `client` | `auth`, `transport`, `allowMissingKey` | Per-request credentials and wire format |
