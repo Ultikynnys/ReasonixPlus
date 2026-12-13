@@ -130,8 +130,8 @@ needs one new strategy function, named from its JSON:
 | Field | Values | Existing functions |
 | --- | --- | --- |
 | `endpoint.strategy` | `standard`, `fixed`, `tiered` | `resolveProviderEndpoint` |
-| `discovery.strategy` | `models-endpoint`, `models.dev`, `oauth-quota`, `runtime` | `provider-models.ts`, `opencode-models.ts` |
-| `client.auth` | `api-key`, `openai-oauth`, `opencode`, `gemini-oauth` | `AUTH_RESOLVERS` in `src/model-client.ts` |
+| `discovery.strategy` | `models-endpoint`, `models.dev`, `runtime` | `provider-models.ts`, `opencode-models.ts` |
+| `client.auth` | `api-key`, `openai-oauth`, `opencode` | `AUTH_RESOLVERS` in `src/model-client.ts` |
 | `client.transport` | `null`, `codex`, `zai-responses`, `mimo-responses`, `opencode-muse-responses` | `TRANSPORT_RESOLVERS` in `src/model-client.ts` |
 
 ## Settings
@@ -163,7 +163,7 @@ or a provider never means editing TypeScript.
 | `signupUrl` | Where to obtain a key, rendered as a link |
 
 `settingsPanel` selects a bespoke behavior panel by name (`openai-auth`,
-`antigravity-auth`, `mimo-auth`, `opencode-auth`, `ollama-generation`); a
+`mimo-auth`, `opencode-auth`, `ollama-generation`); a
 provider id never selects it.
 
 ## Peak hours
@@ -290,8 +290,8 @@ the address is data, so a provider moving its usage API is a JSON edit.
 
 | Field | Meaning |
 | --- | --- |
-| `probe` | Payload reader: `codex-oauth`, `ollama-balance`, `antigravity-quota`, `zai-monitor`, `mimo-console`, `synthetic-quotas`, `openrouter-key`, `opencode-usage`; `null` declares no plan window, so no chip renders |
-| `urls` | Addresses the probe reads, tried in order: a `/path`, or an absolute https URL (OpenAI's Codex backend lists its current route, then the legacy one). Empty means the reader composes its own address from the declared endpoint, as the Antigravity `v1internal` RPC pair does |
+| `probe` | Payload reader: `codex-oauth`, `ollama-balance`, `zai-monitor`, `mimo-console`, `synthetic-quotas`, `openrouter-key`, `opencode-usage`; `null` declares no plan window, so no chip renders |
+| `urls` | Addresses the probe reads, tried in order: a `/path`, or an absolute https URL |
 | `urlBase` | What a `/path` rides: `origin` (the usual case, since a usage route rarely shares the chat path prefix) or `endpoint` (the configured base URL as-is) |
 | `urlGate` | `any`, or `declared-hosts` to refuse the probe unless the endpoint host is one this provider lists in `errors.hosts`. OpenCode depends on it: a custom proxy must never receive the account's token just to be asked for usage |
 | `minIntervalSeconds` | Floor between network reads, in seconds (default 60). Each API caps reads differently, so the cadence is the provider's own statement rather than a poller constant |
@@ -340,11 +340,11 @@ Top level:
 | `speechModels` | string[] | Non-chat ids, never offered as chat |
 | `modelId` | object | How ids read as a label: `stripPrefixes` (scheme markers such as `hf:`) and `stripOwner` (drops a hub `<owner>/` segment). Omit to show the id verbatim |
 | `vision` | object | Image-capability rules, see below |
-| `modelFilter` | `antigravity` or null | Id filter applied to `models` |
+| `modelFilter` | null | No model filter |
 | `reasoningEfforts` | string[] | Accepted effort ladder, `[]` = no effort field |
 | `modelsDev` | string or null | models.dev key supplying per-model effort ladders |
 | `setupGate` | string[] | Sources that count as "configured": `apiKey`, `baseUrl`, `oauth` |
-| `pickerGate` | `catalog`, `signin` or null | What the picker waits for before showing the group |
+| `pickerGate` | `catalog` or null | What the picker waits for before showing the group |
 | `picker` | boolean | Whether the desktop picker has a group at all (default true) |
 
 Objects:

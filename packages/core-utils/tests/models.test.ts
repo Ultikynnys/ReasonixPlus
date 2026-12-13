@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ANTIGRAVITY_MODELS,
-  GEMINI_MODELS,
   GPT56_MODELS,
   hideInternalSuffix,
   KNOWN_MODELS,
@@ -24,16 +22,6 @@ import {
   stripProviderQualifier,
 } from "../src/models.js";
 import { type ProviderID, requireProviderSpec } from "../src/provider-registry.js";
-
-/** Newest Antigravity wire ids; the predicate, catalog and picker must agree on them. */
-const NEWEST_ANTIGRAVITY_MODELS = [
-  "gemini-4-neon",
-  "gemini-4-carbon",
-  "gemini-4-hydrogen-sonar",
-  "gemini-4-argon",
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
-] as const;
 
 describe("current OpenAI models", () => {
   it("routes recent text models to OpenAI", () => {
@@ -112,34 +100,9 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("mimo-v2.5")).toBe(false);
   });
 
-  it("accepts every Antigravity model exposed by the unified gateway", () => {
-    for (const model of ANTIGRAVITY_MODELS) {
-      expect(modelAcceptsImages(model)).toBe(true);
-    }
-  });
-
-  it("recognizes live Antigravity model ids and rejects internal chat/tab IDs", async () => {
-    const { isAntigravityModel } = await import("../src/models.js");
-    expect(isAntigravityModel("gemini-3.7-flash")).toBe(true);
-    expect(isAntigravityModel("gemini-3.7-flash-tiered")).toBe(true);
-    expect(isAntigravityModel("gemini-3.8-flash")).toBe(true);
-    expect(isAntigravityModel("gemini-3.8-flash-tiered")).toBe(true);
-    for (const model of NEWEST_ANTIGRAVITY_MODELS) expect(isAntigravityModel(model)).toBe(true);
-    for (const model of ANTIGRAVITY_MODELS) expect(isAntigravityModel(model)).toBe(true);
-    expect(isAntigravityModel("claude-sonnet-4-6")).toBe(true);
-    expect(isAntigravityModel("gpt-oss-120b-medium")).toBe(true);
-    expect(isAntigravityModel("chat_20706")).toBe(false);
-    expect(isAntigravityModel("tab_flash_lite_preview")).toBe(false);
-  });
-
-  it("keeps Antigravity models out of the Gemini API catalog", () => {
-    const api = requireProviderSpec("gemini-api", "test");
-    expect(api.models).not.toContain("gemini-3.8-flash");
-    // The wire id keeps the suffix Antigravity requires; the UI hides it.
-    expect(modelOwnerProvider("gemini-3.8-flash-tiered")).toBe("gemini");
-    expect(modelDisplayName("gemini-3.8-flash-tiered")).toBe("gemini-3.8-flash");
-    // The API keeps the ids it actually serves.
+  it("recognizes Gemini API image models", () => {
     expect(modelOwnerProvider("gemini-2.5-pro")).toBe("gemini-api");
+    expect(modelAcceptsImages("gemini-2.5-pro")).toBe(true);
   });
 
   it("rejects text-only DeepSeek, Ollama, and unknown ids", () => {
@@ -201,22 +164,10 @@ describe("KNOWN_MODELS", () => {
     expect(OPENAI_MODELS).toContain("gpt-6-luna");
   });
 
-  it("offers every Gemini model available through Antigravity", () => {
-    expect(GEMINI_MODELS.length).toBeGreaterThan(0);
-    for (const model of GEMINI_MODELS) expect(KNOWN_MODELS).toContain(model);
-  });
-
-  it("offers the newest Antigravity models", () => {
-    for (const model of NEWEST_ANTIGRAVITY_MODELS) {
-      expect(ANTIGRAVITY_MODELS).toContain(model);
-      expect(KNOWN_MODELS).toContain(model);
-    }
-  });
-
-  it("keeps the Antigravity default model inside its catalog", () => {
-    const spec = requireProviderSpec("gemini");
-    expect(spec.defaultModel).not.toBeNull();
+  it("offers the declared Gemini API models", () => {
+    const spec = requireProviderSpec("gemini-api");
     expect(spec.models).toContain(spec.defaultModel);
+    for (const model of spec.models) expect(KNOWN_MODELS).toContain(model);
   });
 
   it("offers free OpenCode models", () => {
@@ -232,7 +183,6 @@ describe("KNOWN_MODELS", () => {
       ...ZAI_MODELS,
       ...MIMO_MODELS,
       ...OPENCODE_MODELS,
-      ...ANTIGRAVITY_MODELS,
       // Synthetic and the separate Gemini API provider are last in display
       // order, so their catalogs close the list.
       ...requireProviderSpec("synthetic").models,
@@ -281,7 +231,7 @@ describe("modelOwnerProvider", () => {
     expect(modelOwnerProvider("glm-5.3-flash")).toBe("zai");
     expect(modelOwnerProvider("mimo-v2.6-pro")).toBe("mimo");
     expect(modelOwnerProvider("big-pickle")).toBe("opencode");
-    expect(modelOwnerProvider("gemini-3.8-flash-tiered")).toBe("gemini");
+    expect(modelOwnerProvider("gemini-3.7-flash")).toBe("gemini-api");
   });
 
   it("keeps a native id with its own provider when a reseller also serves it", () => {
@@ -344,8 +294,6 @@ describe("modelWireName", () => {
     // An alias reads as its declared label, not as an id fragment.
     expect(modelWireName("syn:large:text")).toBe("Large (text)");
     expect(modelWireName("syn:small:vision")).toBe("Small (vision)");
-    // The Antigravity gateway needs the routing suffix; the card does not.
-    expect(modelWireName("gemini-4-hydrogen-sonar")).toBe("gemini-4-hydrogen");
     // An alias the provider has not labelled stays whole rather than half-stripped.
     expect(modelWireName("syn:future:tier")).toBe("syn:future:tier");
     // A provider that declares no rule keeps its ids verbatim.
@@ -370,7 +318,7 @@ describe("modelDisplayLabel", () => {
     expect(modelDisplayLabel("opencode/big-pickle")).toBe("OC · big-pickle");
     expect(modelDisplayLabel("ollama/llava")).toBe("OLL · llava");
     expect(modelDisplayLabel("ollama/llama3.1:latest")).toBe("OLL · llama3.1:latest");
-    expect(modelDisplayLabel("gemini-4-hydrogen-sonar")).toBe("ANTI · gemini-4-hydrogen");
+    expect(modelDisplayLabel("gemini-api/gemini-3.7-flash")).toBe("GAPI · gemini-3.7-flash");
   });
 
   it("keeps a resold id's two owners apart by tag, not by id", () => {

@@ -27,6 +27,8 @@ describe("desktop setup gate (#welcome)", () => {
     // biome-ignore lint/performance/noDelete: same reason
     delete process.env.OPENAI_API_KEY;
     // biome-ignore lint/performance/noDelete: same reason
+    delete process.env.GEMINI_API_KEY;
+    // biome-ignore lint/performance/noDelete: same reason
     delete process.env.OLLAMA_BASE_URL;
     // biome-ignore lint/performance/noDelete: same reason
     delete process.env.OLLAMA_API_KEY;
@@ -40,8 +42,8 @@ describe("desktop setup gate (#welcome)", () => {
 
   const deepseekTab: TabStub = { currentModel: "deepseek-v4-flash" };
   const gptTab: TabStub = { currentModel: "gpt-5.6-sol" };
+  const geminiTab: TabStub = { currentModel: "gemini-api/gemini-3.7-flash" };
   const ollamaTab: TabStub = { currentModel: "ollama/llama3.1:latest" };
-  const antigravityTab: TabStub = { currentModel: "gemini-3.5-flash-low" };
 
   it("fresh install (no credentials) is gated on every provider", () => {
     // No DeepSeek key, no OpenAI credential, no explicit Ollama endpoint/key.
@@ -59,17 +61,12 @@ describe("desktop setup gate (#welcome)", () => {
     expect(tabCurrentModelUsable(deepseekTab as never)).toBe(true);
   });
 
-  it("Antigravity OAuth runs its models without any API key", () => {
-    writeConfigFor({
-      antigravityOAuth: {
-        accessToken: "google-access-token",
-        refreshToken: "google-refresh-token",
-        expiresAt: Date.now() + 60_000,
-        models: ["gemini-3.5-flash-low"],
-      },
-    });
-    expect(tabHasCredential(antigravityTab as never)).toBe(true);
-    expect(tabCurrentModelUsable(antigravityTab as never)).toBe(true);
+  it("requires a Gemini API key for Gemini models", () => {
+    writeConfigFor({});
+    expect(tabCurrentModelUsable(geminiTab as never)).toBe(false);
+    writeConfigFor({ geminiApiKey: "gemini-test-key" });
+    expect(tabHasCredential(geminiTab as never)).toBe(true);
+    expect(tabCurrentModelUsable(geminiTab as never)).toBe(true);
     expect(tabCurrentModelUsable(deepseekTab as never)).toBe(false);
   });
 

@@ -647,24 +647,6 @@ export const EN: TranslationSchema = {
       "Ollama Cloud rate limit hit (429): {inner}. Wait and retry or review the Ollama Cloud plan limits.",
     ollamaServer:
       "Ollama service failure ({status}): {inner}. Check the local daemon logs or Ollama Cloud status, then retry.",
-    antigravityAuth:
-      "Google Antigravity authentication failed (401): {inner}. Sign out and sign in again in Settings → Google.",
-    antigravityCredits:
-      "Google Antigravity quota is exhausted: {inner}. Review the Google account's Gemini Code Assist quota and subscription.",
-    antigravityPermission:
-      "Google Antigravity denied this request (403): {inner}. Sign in again to refresh client identity, companion project, and model access.",
-    antigravityNotFound:
-      "Google Antigravity could not find the model or Cloud Code endpoint (404): {inner}. Refresh the account model catalog in Settings → Google.",
-    antigravityRequest:
-      "Google Antigravity rejected the request: {inner}. Check the selected Antigravity model and supported tool/message format.",
-    antigravityContext:
-      "Google Antigravity context overflow: session history is {requested}. Start a new conversation or reduce attached/tool content.",
-    antigravityTimeout:
-      "Google Antigravity request timed out: {inner}. Check Google service availability and retry.",
-    antigravityRate:
-      "Google Antigravity rate limit hit (429): {inner}. Wait for the account quota window to recover and retry.",
-    antigravityServer:
-      "Google Antigravity service failure ({status}): {inner}. Retry later or refresh Google authentication if it persists.",
     zaiAuth:
       "Z.AI authentication failed (401): {inner}. Check that the key matches the endpoint: Developer API keys use https://api.z.ai/api/paas/v4, GLM Coding Plan keys use https://api.z.ai/api/coding/paas/v4 (a Coding Plan key returns 401 on the Developer endpoint). Reasonix+ retries the other endpoint automatically; if it still fails, set ZAI_API_KEY in Settings → Models. Manage keys at https://z.ai/manage-apikey/apikey-list.",
     zaiCredits:

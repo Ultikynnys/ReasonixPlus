@@ -1,10 +1,8 @@
 import {
-  ANTIGRAVITY_MODELS,
   OPENCODE_MODELS,
   PROVIDER_MODEL_PRECEDENCE,
   type ProviderID,
   type ProviderSpec,
-  isUsableAntigravityModel,
   modelAcceptsImages,
   providerSpec,
   providerSpecsInOrder,
@@ -21,12 +19,9 @@ export type ModelCatalogGroupKey =
   | "zai"
   | "mimo"
   | "opencode"
-  | "antigravity"
   | "experiential"
   | "synthetic"
   | "openrouter"
-  // The Gemini API provider (API key) is a picker group of its own, separate
-  // from the Antigravity-served `gemini` catalog.
   | "gemini-api"
   // Ollama owns a settings card without being a picker group: its models come
   // from the runtime probe, so the picker never lists them.
@@ -58,9 +53,7 @@ export interface ModelCatalogGroup {
 
 export interface ModelCatalogOptions {
   providerCatalogs?: Partial<Record<ProviderCatalogKey, ProviderCatalogView>>;
-  discoveredAntigravityModels?: readonly string[];
   opencodeModels?: readonly string[];
-  includeAntigravity?: boolean;
   /** False when the host cannot serve free OpenCode ids (no relay runtime), which
    *  removes them from the picker instead of letting a turn fail after sending. */
   freeTierReady?: boolean;
@@ -70,7 +63,6 @@ export interface ModelCatalogOptions {
 
 export interface ModelCatalogView {
   groups: ModelCatalogGroup[];
-  antigravityModelIds: string[];
   acceptsImages(model: string | undefined | null): boolean;
 }
 
@@ -82,7 +74,6 @@ const GROUP_KEYS: ReadonlySet<string> = new Set<ModelCatalogGroupKey>([
   "zai",
   "mimo",
   "opencode",
-  "antigravity",
   "experiential",
   "synthetic",
   "openrouter",
@@ -136,16 +127,8 @@ export function modelCatalogGroupLabel(key: ModelCatalogGroupKey): TKey | undefi
   const label = GROUP_ENTRIES.find((entry) => entry.key === key)?.spec.groupLabelKey;
   return label as TKey | undefined;
 }
-/** Derive model membership and capabilities once for every desktop picker.
- * Provider identity is never inferred from an id: Antigravity membership comes
- * only from the built-in catalog or daemon-discovered model ids. */
+/** Derive model membership and capabilities for every desktop picker. */
 export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogView {
-  const antigravityModelIds = Array.from(
-    new Set([
-      ...(options.discoveredAntigravityModels?.filter(isUsableAntigravityModel) ?? []),
-      ...ANTIGRAVITY_MODELS,
-    ]),
-  );
   const declaredOpencodeModels =
     options.opencodeModels && options.opencodeModels.length > 0
       ? options.opencodeModels
@@ -154,7 +137,6 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
     options.freeTierReady === false
       ? declaredOpencodeModels.filter((id) => !id.endsWith("-free"))
       : declaredOpencodeModels;
-  const includeAntigravity = options.includeAntigravity === true;
   const catalogFor = (key: ProviderCatalogKey, fallback: readonly string[]): readonly string[] =>
     options.providerCatalogs?.[key]
       ? [...new Set([...options.providerCatalogs[key]!.models, ...fallback])]
@@ -169,8 +151,6 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
     switch (spec.discovery.strategy) {
       case "models.dev":
         return opencodeModels;
-      case "oauth-quota":
-        return antigravityModelIds;
       case "models-endpoint":
         return catalogFor(spec.id as ProviderCatalogKey, spec.models);
       default:
@@ -220,12 +200,11 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
     }
     return out;
   };
-  // A group waits for its live catalog, or for the sign-in its ids require.
+  // A catalog-gated group waits for its live catalog.
   const visible = ({ key, spec }: CatalogGroupEntry): boolean => {
     if (spec.pickerGate === "catalog") {
       return options.providerCatalogs?.[key as ProviderCatalogKey] !== undefined;
     }
-    if (spec.pickerGate === "signin") return includeAntigravity;
     return true;
   };
   const groups: ModelCatalogGroup[] = GROUP_ENTRIES.filter(visible).map((entry) => ({
@@ -238,7 +217,6 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
 
   return {
     groups,
-    antigravityModelIds,
     acceptsImages: (model) =>
       modelAcceptsImages(
         model,
@@ -266,7 +244,6 @@ export function catalogVisionModelIds(
  *  discovery switch (rows there, tags here); an undeclared provider adds none. */
 export function modelProviderHints(sources: {
   providerCatalogs?: Partial<Record<ProviderCatalogKey, ProviderCatalogView>>;
-  discoveredAntigravityModels?: readonly string[];
   opencodeModels?: readonly string[];
 }): Record<string, readonly string[]> {
   const hints: Record<string, readonly string[]> = {};
@@ -280,6 +257,5 @@ export function modelProviderHints(sources: {
     add(catalogId, view?.models);
   }
   add("opencode", sources.opencodeModels);
-  add("gemini", sources.discoveredAntigravityModels);
   return hints;
 }

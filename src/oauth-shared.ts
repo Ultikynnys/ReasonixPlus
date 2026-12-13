@@ -1,4 +1,4 @@
-/** Shared OAuth plumbing for the OpenAI + Antigravity browser flows. */
+/** Shared OAuth plumbing for browser flows. */
 import { createHash, randomBytes } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { escapeHtml } from "@reasonix/core-utils";
@@ -67,8 +67,7 @@ export function randomOAuthState(): string {
   return randomBytes(24).toString("hex");
 }
 
-/** RFC 7636 PKCE pair — verifier is `byteLength` random bytes, challenge is S256.
- *  OpenAI uses 64 bytes, Antigravity 32; the construction is identical. */
+/** RFC 7636 PKCE pair with an S256 challenge. */
 export function makePkcePair(byteLength: number): { verifier: string; challenge: string } {
   const verifier = randomBytes(byteLength).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -216,9 +215,7 @@ export type LocalhostOAuthFlowOptions<TCreds> = CallbackRedirect & {
   successHeading: string;
   /** Full message shown when `state` mismatches, e.g. "State mismatch — ...". */
   stateMismatchMessage: string;
-  /** True: fall back to an ephemeral port when `port` is taken (OpenAI, whose
-   *  upstream allowlist is best-effort). False: throw a bind error instead
-   *  (Antigravity, whose client only accepts its registered callback). */
+  /** Fall back to an ephemeral port when the requested port is unavailable. */
   allowPortFallback: boolean;
   /** Build the authorize URL for the effective redirect URI + state. Async so a caller can
    *  register its client against the port the server actually bound. */

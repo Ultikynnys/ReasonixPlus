@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type {
-  AntigravityQuota,
   CodexQuota,
   OllamaQuota,
   OpencodeQuota,
   ZaiQuota,
 } from "../src/desktop-protocol.js";
 import {
-  antigravityUsageView,
   codexUsageView,
   mimoUsageView,
   ollamaUsageView,
@@ -159,28 +157,6 @@ describe("opencodeUsageView", () => {
     expect(view.plan).toBeNull();
     expect(view.windows.map((w) => w.label)).toEqual(["5h", "wk", "mo"]);
     expect(view.windows[0]!.limited).toBe(true);
-  });
-});
-
-describe("antigravityUsageView", () => {
-  it("selects the active model window and converts usedFraction to % left", () => {
-    const quota: AntigravityQuota = {
-      plan: { tierId: "free-tier", name: "Antigravity" },
-      windows: [
-        { modelId: "gemini-3.6-flash", usedFraction: 0.1, resetTime: "2026-09-01T13:37:06Z" },
-        { modelId: "gemini-3.7-flash", usedFraction: 0.5 },
-      ],
-      fetchedAt: 0,
-    };
-    const view = antigravityUsageView(quota, "gemini-3.7-flash");
-    expect(view.plan).toBe("Antigravity");
-    expect(view.windows).toHaveLength(1);
-    expect(view.windows[0]!.remainingPct).toBe(50);
-    expect(view.windows[0]!.resetsAt).toBeNull();
-  });
-
-  it("returns an empty window list when no bucket exists", () => {
-    expect(antigravityUsageView({ plan: null, windows: [], fetchedAt: 0 }).windows).toEqual([]);
   });
 });
 

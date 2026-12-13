@@ -176,7 +176,6 @@ describe("loop-error", () => {
       ["deepseek", "DeepSeek 401: bad key", "DEEPSEEK_API_KEY"],
       ["openai", "OpenAI 401: bad key", "OPENAI_API_KEY"],
       ["ollama", "Ollama 401: bad key", "OLLAMA_API_KEY"],
-      ["gemini", "Antigravity 401: expired", "Google Antigravity"],
       ["zai", "Z.AI 401: bad key", "ZAI_API_KEY"],
       ["opencode", "OpenCode 401: bad key", "OPENCODE_API_KEY"],
     ] as const)("%s authentication has provider-only guidance", (provider, message, marker) => {
@@ -196,7 +195,6 @@ describe("loop-error", () => {
     it.each([
       ["OpenAI 400: invalid", "openai"],
       ["Ollama 404: model missing", "ollama"],
-      ["Antigravity 403: forbidden", "gemini"],
       ["Z.AI 429: rate limit", "zai"],
       ["OpenCode 429: rate limit", "opencode"],
     ] as const)("recognizes %s as a non-retryable provider 4xx", (message) => {
@@ -434,10 +432,7 @@ describe("loop-error", () => {
       expect(healed[1]!.content).toBe("trailing note");
     });
 
-    it("repairs legacy id-less Antigravity tool exchanges by function name", () => {
-      // Old Antigravity sessions can contain an id-less call and result. Pair by
-      // name, then propagate the generated call id to the result so Google can
-      // translate the exchange to providers that require explicit correlation.
+    it("repairs id-less tool exchanges by function name", () => {
       const messages: ChatMessage[] = [
         { role: "user", content: "list it" },
         {

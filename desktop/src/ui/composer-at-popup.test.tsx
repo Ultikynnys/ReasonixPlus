@@ -148,40 +148,6 @@ describe("desktop Composer model catalog", () => {
       vi.useRealTimers();
     }
   });
-  it("shows only the signed-in account's discovered Antigravity models and filters unusable ones", () => {
-    const { container } = renderComposer({
-      antigravityModels: [
-        "gemini-account-model",
-        "claude-account-model",
-        "chat_20706",
-        "gemini-2.5-pro",
-      ],
-      enabledModels: ["gemini-account-model", "claude-account-model"],
-    });
-    fireEvent.click(container.querySelector(".model-pill")!);
-    const text = container.querySelector(".model-menu-list")?.textContent ?? "";
-    expect(text).toContain("Google Antigravity");
-    expect(text).toContain("gemini-account-model");
-    expect(text).toContain("claude-account-model");
-    expect(text).not.toContain("chat_20706");
-    expect(text).not.toContain("gemini-2.5-pro");
-  });
-
-  it("refreshes Antigravity models and surfaces refresh errors", () => {
-    const onRefreshAntigravityModels = vi.fn();
-    const { container } = renderComposer({
-      antigravityModels: ["gemini-account-model"],
-      antigravityModelsError: "quota unavailable",
-      onRefreshAntigravityModels,
-    });
-    fireEvent.click(container.querySelector(".model-pill")!);
-    expect(container.querySelector(".model-menu-list")?.textContent).toContain("quota unavailable");
-    const refresh = container.querySelector('button[title="Refresh"]') as HTMLButtonElement | null;
-    expect(refresh).not.toBeNull();
-    fireEvent.click(refresh!);
-    expect(onRefreshAntigravityModels).toHaveBeenCalledOnce();
-  });
-
   it("re-queries the queried catalogs when the picker opens, with no button for it", () => {
     const onRefreshOllamaModels = vi.fn();
     const onRefreshOpencodeModels = vi.fn();
@@ -393,10 +359,8 @@ describe("desktop Composer model catalog", () => {
 
   it("renders provider category headers without a Custom provider", () => {
     const { container } = renderComposer({
-      antigravityModels: ["gemini-3.7-flash-tiered"],
       ollamaModels: ["llama3.1:latest"],
       enabledModels: [
-        "gemini-3.7-flash-tiered",
         "ollama/llama3.1:latest",
         ...SUPPORTED_OFFICIAL_MODELS,
         ...OPENAI_MODELS,
@@ -413,7 +377,6 @@ describe("desktop Composer model catalog", () => {
       "ChatGPT",
       "Z.AI",
       "OpenCode",
-      "Google Antigravity",
       "Ollama",
     ]);
   });
@@ -464,14 +427,12 @@ describe("desktop Composer model catalog", () => {
     expect(mainText).toContain("No models enabled. Enable them in Settings");
   });
 
-  it("subagent tab shares the backend-generated Ollama and Gemini models with the agent", () => {
+  it("shares discovered Ollama models between agent and subagent", () => {
     const ollamaModels = ["llama3.1:latest", "qwen3:32b", "llava"];
-    const antigravityModels = ["gemini-3.6-flash", "gemini-3.7-flash", "claude-3-5-sonnet"];
     const { container } = renderComposer({
       subagentModelLabel: "deepseek-v4-flash",
       ollamaModels,
-      antigravityModels,
-      enabledModels: [...ollamaModels.map((id) => `ollama/${id}`), ...antigravityModels],
+      enabledModels: ollamaModels.map((id) => `ollama/${id}`),
     });
 
     fireEvent.click(container.querySelector(".model-pill")!);
@@ -480,52 +441,13 @@ describe("desktop Composer model catalog", () => {
     fireEvent.click(container.querySelectorAll(".model-menu-tab")[1]!);
     const subText = container.querySelector(".model-menu-list")?.textContent ?? "";
 
-    // The subagent tab carries the SAME backend-fetched models as the agent's:
-    // Ollama catalog ids and the signed-in Antigravity/Gemini ids.
-    for (const id of [...ollamaModels, ...antigravityModels]) {
+    for (const id of ollamaModels) {
       expect(agentText).toContain(id);
       expect(subText).toContain(id);
     }
-    expect(subText).toContain("Google Antigravity");
     expect(subText).toContain("Ollama");
   });
 
-  it("keeps discovered Antigravity models in their provider group", () => {
-    const { container } = renderComposer({
-      antigravityModels: [
-        "claude-opus-4-6-thinking",
-        "claude-sonnet-4-6",
-        "gemini-3.7-flash-tiered",
-      ],
-      enabledModels: ["claude-opus-4-6-thinking", "claude-sonnet-4-6", "gemini-3.7-flash-tiered"],
-    });
-    fireEvent.click(container.querySelector(".model-pill")!);
-
-    const getItemsForGroup = (groupTitle: string) => {
-      const groupEl = Array.from(container.querySelectorAll(".model-menu-group")).find(
-        (el) => el.querySelector(".grow")?.textContent === groupTitle,
-      );
-      if (!groupEl) return [];
-      const items: string[] = [];
-      let next = groupEl.nextElementSibling;
-      while (next && !next.classList.contains("model-menu-group")) {
-        if (next.classList.contains("popup-item")) {
-          items.push(next.textContent ?? "");
-        }
-        next = next.nextElementSibling;
-      }
-      return items;
-    };
-
-    expect(getItemsForGroup("Custom")).toEqual([]);
-
-    const antigravityItems = getItemsForGroup("Google Antigravity");
-    expect(antigravityItems.some((t) => t.includes("claude-opus-4-6-thinking"))).toBe(true);
-    expect(antigravityItems.some((t) => t.includes("claude-sonnet-4-6"))).toBe(true);
-    // The wire id carries the internal suffix; the menu never shows it.
-    expect(antigravityItems.some((t) => t.includes("gemini-3.7-flash"))).toBe(true);
-    expect(antigravityItems.some((t) => t.includes("-tiered"))).toBe(false);
-  });
 });
 
 describe("desktop Composer picker anchor", () => {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ANTIGRAVITY_MODELS,
   DEFAULT_MODEL,
   KNOWN_MODELS,
   MIMO_SPEECH_MODELS,
@@ -139,7 +138,6 @@ describe("providers.json", () => {
     }
     expect(new Set(tags).size).toBe(tags.length);
     expect(requireProviderSpec("deepseek").shortLabel).toBe("DS");
-    expect(requireProviderSpec("gemini").shortLabel).toBe("ANTI");
     expect(providerShortLabel("deepseek")).toBe("DS");
     expect(providerShortLabel("no-such-provider")).toBe("");
   });
@@ -190,7 +188,6 @@ describe("providers.json", () => {
     const probing = PROVIDER_SPECS.filter((spec) => spec.usage.probe !== null);
     expect(probing.map((spec) => spec.id).sort()).toEqual([
       "experiential",
-      "gemini",
       "mimo",
       "ollama",
       "openai",
@@ -219,8 +216,6 @@ describe("providers.json", () => {
     // The free tier must never ask a custom proxy for usage: the address is gated
     // on the hosts this provider declares.
     expect(requireProviderSpec("opencode").usage.urlGate).toBe("declared-hosts");
-    // Antigravity's reader composes its addresses from the declared endpoint RPCs.
-    expect(requireProviderSpec("gemini").usage.urls).toEqual([]);
     // Experiential's reader walks these four in order, each step filling the next
     // one's placeholder, so a reordering here breaks the probe and must fail loudly.
     expect(requireProviderSpec("experiential").usage).toMatchObject({
@@ -281,7 +276,6 @@ describe("providers.json", () => {
     expect(ZAI_MODELS).toEqual(requireProviderSpec("zai").models);
     expect(OPENCODE_GO_MODELS).toEqual(requireProviderSpec("opencode").goModels);
     expect([...MIMO_SPEECH_MODELS]).toEqual(requireProviderSpec("mimo").speechModels);
-    expect(ANTIGRAVITY_MODELS).toEqual(requireProviderSpec("gemini").models);
     expect([...OPENCODE_VISION_MODELS]).toEqual(
       requireProviderSpec("opencode").vision.models ?? [],
     );
@@ -354,10 +348,10 @@ describe("resolveProviderEndpoint", () => {
     });
   });
 
-  it("keeps Gemini on its fixed endpoint with no static key", () => {
-    expect(endpointFor("gemini", { GEMINI_BASE_URL: "https://ignored" })).toEqual({
-      baseUrl: "https://daily-cloudcode-pa.googleapis.com",
-      apiKey: undefined,
+  it("resolves the Gemini API endpoint and key", () => {
+    expect(endpointFor("gemini-api", { GEMINI_API_KEY: "key" })).toEqual({
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: "key",
     });
   });
 });
@@ -382,19 +376,10 @@ describe("providerUsable", () => {
     );
   });
 
-  it("requires the sign-in for a quota-only provider", () => {
-    const spec = requireProviderSpec("gemini");
+  it("requires a key for the Gemini API", () => {
+    const spec = requireProviderSpec("gemini-api");
     expect(usable(spec, ctxFor(), { baseUrl: "https://x", apiKey: undefined })).toBe(false);
-    expect(
-      usable(
-        spec,
-        { ...ctxFor(), oauthToken: () => "token" },
-        {
-          baseUrl: "https://x",
-          apiKey: undefined,
-        },
-      ),
-    ).toBe(true);
+    expect(usable(spec, ctxFor(), { baseUrl: "https://x", apiKey: "key" })).toBe(true);
   });
 
   it("accepts either a key or a sign-in for OpenAI", () => {
@@ -448,10 +433,7 @@ describe("providerCountsAsConfigured", () => {
       ),
     ).toBe(true);
     expect(
-      providerCountsAsConfigured(requireProviderSpec("gemini"), {
-        ...ctxFor(),
-        oauthToken: () => "token",
-      }),
+      providerCountsAsConfigured(requireProviderSpec("gemini-api"), ctxFor({ GEMINI_API_KEY: "key" })),
     ).toBe(true);
   });
 });
@@ -567,7 +549,6 @@ describe("declared dispatches", () => {
     for (const spec of PROVIDER_SPECS) {
       if (spec.pickerGroup !== null) expect(spec.pickerGroup).not.toBe(spec.id);
     }
-    expect(requireProviderSpec("gemini").pickerGroup).toBe("antigravity");
   });
 
   it("answers an unknown id without throwing where absence is allowed", () => {

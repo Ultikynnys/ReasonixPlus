@@ -1,5 +1,4 @@
 import type {
-  AntigravityQuota,
   CodexQuota,
   MiMoQuota,
   OllamaQuota,
@@ -257,22 +256,6 @@ export function mimoUsageView(
   };
 }
 
-/** Antigravity (Gemini Code Assist) per-model window, normalized. Only the
- *  active model (or the first bucket) is surfaced — one "plan" window. */
-export function antigravityUsageView(
-  quota: AntigravityQuota,
-  activeModelId?: string | null,
-): ProviderUsageView {
-  const active = quota.windows.find((w) => w.modelId === activeModelId) ?? quota.windows[0] ?? null;
-  return {
-    plan: quota.plan?.name ?? quota.plan?.tierId ?? null,
-    windows: windowOf(
-      "plan",
-      active ? Math.round((1 - active.usedFraction) * 100) : null,
-      active?.resetTime,
-    ),
-  };
-}
 
 /** Ribbon text for a window list: "5h 70% · wk 88%", "" when there are none. Each
  *  label stays explicit: a bare percentage cannot say which bucket it describes, so a

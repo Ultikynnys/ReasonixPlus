@@ -142,8 +142,6 @@ import type {
 } from "@reasonix/core-utils";
 import { invoke } from "@tauri-apps/api/core";
 
-/** Re-export so UI components can identify Antigravity-routed model ids. */
-export { isAntigravityModel } from "@reasonix/core-utils";
 export {
   BUILTIN_QUICK_SENDS,
   PLAYWRIGHT_MANAGED_BROWSERS,

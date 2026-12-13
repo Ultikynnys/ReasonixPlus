@@ -393,7 +393,7 @@ describe("desktop-quota-transport", () => {
     });
 
     it("answers nothing for a provider with no declared address or an unparseable base", () => {
-      const spec = specOf({ usage: { probe: "antigravity-quota" } });
+      const spec = specOf({ usage: { probe: "zai-monitor" } });
       expect(usageUrls(spec, "https://api.future.test/v1")).toEqual([]);
       const declared = specOf({ usage: { probe: "zai-monitor", urls: ["/api/usage"] } });
       expect(usageUrls(declared, "not a url")).toEqual([]);

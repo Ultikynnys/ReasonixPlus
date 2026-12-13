@@ -452,9 +452,6 @@ export function Composer({
   ollamaHiddenCount,
   ollamaVisionModels,
   onRefreshOllamaModels,
-  antigravityModels,
-  antigravityModelsError,
-  onRefreshAntigravityModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
@@ -539,12 +536,6 @@ export function Composer({
   onRefreshOllamaModels?: () => void;
   /** Prefixed vision-capable Ollama ids (`ollama/llava`) — shown as a badge. */
   ollamaVisionModels?: ReadonlySet<string>;
-  /** Exact model ids returned by the signed-in Antigravity account. */
-  antigravityModels?: string[];
-  /** Why the latest Antigravity auth or model refresh failed. */
-  antigravityModelsError?: string;
-  /** Re-fetch the signed-in account's Antigravity model ids. */
-  onRefreshAntigravityModels?: () => void;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
@@ -1155,7 +1146,6 @@ export function Composer({
   // opening the menu: the live catalogs cover ids discovery added.
   const providerHints = modelProviderHints({
     providerCatalogs,
-    discoveredAntigravityModels: antigravityModels,
     opencodeModels,
   });
   // A peak-priced model's multiple follows the clock, so the pills re-price at the
@@ -1167,15 +1157,12 @@ export function Composer({
     ollamaModelsError,
     ollamaHiddenCount,
     ollamaVisionModels,
-    antigravityModels,
-    antigravityModelsError,
     opencodeModels,
     opencodeModelsError,
     opencodeVisionModels,
     enabledModels,
     providerCatalogs,
     providerHints,
-    onRefreshAntigravityModels,
   };
 
   return (
@@ -1573,8 +1560,7 @@ export function Composer({
 
 /** Shared model list. One instance serves both targets: the menu's tabs only change
  *  the active model and the pick handler, so the catalog cannot drift between
- *  them. It holds KNOWN_MODELS, the signed-in Antigravity group, the Ollama
- *  catalog, and a custom-model input. */
+ *  them. It holds known models, the Ollama catalog, and a custom-model input. */
 export function ModelList({
   activeModel,
   onPick,
@@ -1582,7 +1568,6 @@ export function ModelList({
   ollamaModelsError,
   ollamaHiddenCount,
   ollamaVisionModels,
-  antigravityModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
@@ -1604,8 +1589,6 @@ export function ModelList({
   ollamaModelsError?: string;
   ollamaHiddenCount?: number;
   ollamaVisionModels?: ReadonlySet<string>;
-  antigravityModels?: string[];
-  antigravityModelsError?: string;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
@@ -1618,16 +1601,13 @@ export function ModelList({
   /** Model ids offered by the picker (opt-in allow-list). The active model
    *  always stays visible so a running tab can never strand itself. */
   enabledModels?: string[];
-  onRefreshAntigravityModels?: () => void;
 }) {
   // A peak-priced model's multiple follows the clock, so the menu re-prices at the
   // same boundary the status bar chip does instead of keeping what it read on mount.
   const rateNow = useRateClock();
   const catalog = deriveModelCatalog({
     providerCatalogs,
-    discoveredAntigravityModels: antigravityModels,
     opencodeModels,
-    includeAntigravity: Boolean(antigravityModels),
     ollamaVisionModels,
     opencodeVisionModels,
     freeTierReady,

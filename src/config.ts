@@ -4,11 +4,9 @@ import { randomBytes } from "node:crypto";
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  ANTIGRAVITY_MODELS,
   DEFAULT_ADVERSARIAL_REVIEW_ROUNDS,
   DEFAULT_MODEL,
   EXPERIENTIAL_MODELS,
-  GEMINI_MODELS,
   GPT56_MODELS,
   KNOWN_MODELS,
   MAX_ADVERSARIAL_REVIEW_ROUNDS,
@@ -21,7 +19,6 @@ import {
   PROVIDER_IDS,
   PROVIDER_SPECS,
   type ProviderCredentialContext,
-  type ProviderModelFilter,
   type ProviderSpec,
   ROUTABLE_PROVIDER_SPECS,
   SEARCH_ENGINE_SPECS,
@@ -33,7 +30,6 @@ import {
   clampAdversarialReviewRounds,
   enforceQuickSendShorthand,
   isQuickSend,
-  isUsableAntigravityModel,
   parseModelRef,
   providerApiKeyValue,
   providerCountsAsConfigured,
@@ -80,7 +76,6 @@ import {
 /** Built-in model groups remain public from config for existing library consumers. */
 export {
   DEFAULT_MODEL,
-  GEMINI_MODELS,
   GPT56_MODELS,
   MIMO_MODELS,
   MIMO_SPEECH_MODELS,
@@ -95,7 +90,7 @@ export const SUPPORTED_MODELS: readonly string[] = KNOWN_MODELS;
 
 /** Which provider a model id routes to — resolved from positive evidence, never
  *  the id's name shape (a name doesn't imply its provider). Resolution order:
- *  `models` config > Antigravity discovery > catalogs > `ollama/` scheme > DeepSeek default. */
+ *  `models` config > catalogs > `ollama/` scheme > DeepSeek default. */
 export type ModelProvider = ProviderID; // aliased to core-utils ProviderID (shared reasoning-effort map)
 
 /** Valid ModelProvider literals — config validation for the `models` map.
@@ -140,11 +135,6 @@ const MODELS_DEV_SPECS: readonly ProviderSpec[] = ROUTABLE_SPECS.filter(
   (spec) => spec.discovery.strategy === "models.dev",
 );
 
-/** The only provider family whose ids a signed-in account discovers by quota. */
-const OAUTH_QUOTA_SPEC: ProviderSpec | undefined = ROUTABLE_SPECS.find(
-  (spec) => spec.discovery.strategy === "oauth-quota",
-);
-
 interface ModelAdmission {
   accepted: boolean;
   provider: ModelProvider;
@@ -172,17 +162,6 @@ function discoveredCatalogIds(
   return discoveredProviderModels(catalogId, endpoint.baseUrl!, endpoint.apiKey);
 }
 
-/** Id filters a provider declares for its own catalog (`modelFilter` in JSON). */
-const MODEL_FILTERS: Readonly<Record<ProviderModelFilter, (id: string) => boolean>> = {
-  antigravity: isUsableAntigravityModel,
-};
-
-/** Models a signed-in account reported, read from the config field the registry names. */
-function oauthCatalogModels(cfg: ReasonixConfig, field: string): readonly string[] | undefined {
-  const creds = cfg[field as keyof ReasonixConfig] as { models?: readonly string[] } | undefined;
-  return creds?.models;
-}
-
 /** Resolve model admission and routing from positive evidence in one place. */
 function resolveModelAdmission(model: string, path: string, cfg: ReasonixConfig): ModelAdmission {
   const id = model.trim();
@@ -191,16 +170,6 @@ function resolveModelAdmission(model: string, path: string, cfg: ReasonixConfig)
   const mapped = cfg.models?.[id]?.provider;
   if (isModelProvider(mapped)) return ADMITTED(mapped);
 
-  // A signed-in account is the only evidence for a quota-discovered catalog.
-  const quota = OAUTH_QUOTA_SPEC;
-  const quotaMatches =
-    quota === undefined || quota.modelFilter === null || MODEL_FILTERS[quota.modelFilter](id);
-  const quotaModels = quota?.credentials.oauthConfig
-    ? oauthCatalogModels(cfg, quota.credentials.oauthConfig)
-    : undefined;
-  if (quota?.providerId && quotaMatches && quotaModels?.includes(id)) {
-    return ADMITTED(quota.providerId);
-  }
   // An explicit `<provider>/<id>` qualifier pins routing over catalog precedence:
   // an id served by two providers must resolve per picker row. The suffix must be
   // a known id (a typo can't mint a routable model), and a declared model scheme
@@ -778,23 +747,6 @@ export interface OpenAIOAuthCreds {
   account?: string;
 }
 
-/** Google Antigravity OAuth tokens — powers gemini-* models on the Antigravity
- *  quota. `projectId` is the Cloud Code companion project from onboarding. */
-export interface AntigravityOAuthCreds {
-  accessToken: string;
-  refreshToken: string;
-  /** OAuth client that issued these tokens. Missing on legacy custom-client credentials. */
-  clientId?: string;
-  /** ms epoch — Google access tokens are short-lived; refreshed from refreshToken when within 5 min of expiry. */
-  expiresAt: number;
-  /** Account email from userinfo — shown masked in settings, never shipped over the bridge. */
-  account?: string;
-  /** Cloud Code companion project id resolved for this account. */
-  projectId?: string;
-  /** Model ids returned by fetchAvailableModels for this account. */
-  models?: string[];
-}
-
 /** User-owned Google OAuth client and tokens for the official Gmail MCP server. */
 export interface GmailOAuthCreds {
   clientId: string;
@@ -835,9 +787,6 @@ export interface ReasonixConfig {
   providerSettings?: Record<string, Record<string, string>>;
   /** Set by the browser OAuth sign-in; auto-refreshed from refreshToken on expiry. */
   openaiOAuth?: OpenAIOAuthCreds;
-  /** Google Antigravity OAuth tokens — set by the "Sign in with Google" flow;
-   *  powers gemini-* models on the Antigravity quota. */
-  antigravityOAuth?: AntigravityOAuthCreds;
   /** OpenCode Console device-flow tokens — set by the "Sign in with OpenCode"
    *  flow; unlocks the OpenCode Zen/Go paid + subscription catalog. */
   opencodeOAuth?: OpencodeOAuthCreds;
@@ -2046,26 +1995,6 @@ export function clearOpenAIOAuth(path: string = defaultConfigPath()): void {
   const cfg = readConfig(path);
   if (!cfg.openaiOAuth) return;
   const { openaiOAuth: _drop, ...rest } = cfg;
-  writeConfig(rest, path);
-}
-
-export function saveAntigravityOAuth(
-  creds: AntigravityOAuthCreds,
-  path: string = defaultConfigPath(),
-): void {
-  const cfg = readConfig(path);
-  const models = creds.models?.filter(isUsableAntigravityModel);
-  cfg.antigravityOAuth = {
-    ...creds,
-    ...(models !== undefined ? { models } : {}),
-  };
-  writeConfig(cfg, path);
-}
-
-export function clearAntigravityOAuth(path: string = defaultConfigPath()): void {
-  const cfg = readConfig(path);
-  if (!cfg.antigravityOAuth) return;
-  const { antigravityOAuth: _drop, ...rest } = cfg;
   writeConfig(rest, path);
 }
 

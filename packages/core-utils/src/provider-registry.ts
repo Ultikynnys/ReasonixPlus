@@ -14,20 +14,19 @@ export type ProviderEndpointStrategy = "standard" | "fixed" | "tiered";
 export type ProviderDiscoveryStrategy =
   | "models-endpoint"
   | "models.dev"
-  | "oauth-quota"
   | "runtime";
-export type ProviderAuthStrategy = "api-key" | "openai-oauth" | "opencode" | "gemini-oauth";
+export type ProviderAuthStrategy = "api-key" | "openai-oauth" | "opencode";
 export type ProviderTransportStrategy =
   | "codex"
   | "zai-responses"
   | "mimo-responses"
   | "opencode-muse-responses";
 export type ProviderSetupSource = "apiKey" | "baseUrl" | "oauth";
-export type ProviderModelFilter = "antigravity";
+export type ProviderModelFilter = never;
 /** What must be true before a picker shows this provider's group. */
-export type ProviderPickerGate = "catalog" | "signin";
+export type ProviderPickerGate = "catalog";
 
-export type ProviderVisionPredicate = "antigravity";
+export type ProviderVisionPredicate = never;
 
 export interface ProviderVisionSpec {
   /** Model ids known to accept images. */
@@ -98,7 +97,6 @@ export interface ProviderSettingSpec {
  *  by name from JSON, never by a provider id. */
 export type ProviderSettingsPanel =
   | "openai-auth"
-  | "antigravity-auth"
   | "mimo-auth"
   | "opencode-auth"
   | "ollama-generation";
@@ -156,7 +154,6 @@ export type ProviderErrorI18nPrefix =
   | "deepseek"
   | "openai"
   | "ollama"
-  | "antigravity"
   | "zai"
   | "opencode"
   | "mimo"
@@ -180,7 +177,6 @@ export const PROVIDER_ERROR_I18N_PREFIXES: ReadonlySet<string> = new Set([
   "deepseek",
   "openai",
   "ollama",
-  "antigravity",
   "zai",
   "opencode",
   "mimo",
@@ -360,7 +356,6 @@ export type ProviderReasoningControl =
   | "effort"
   | "gemini-level"
   | "gemini-budget"
-  | "cloudcode-budget"
   | "none";
 
 export interface ProviderReasoningRule {
@@ -442,7 +437,6 @@ export interface ProviderSpec {
 export type ProviderProbeStrategy =
   | "codex-oauth"
   | "ollama-balance"
-  | "antigravity-quota"
   | "zai-monitor"
   | "mimo-console"
   | "experiential-spend"
@@ -453,7 +447,6 @@ export type ProviderProbeStrategy =
 export const PROVIDER_PROBE_STRATEGIES: ReadonlySet<string> = new Set<ProviderProbeStrategy>([
   "codex-oauth",
   "ollama-balance",
-  "antigravity-quota",
   "zai-monitor",
   "mimo-console",
   "experiential-spend",
@@ -529,14 +522,12 @@ const ENDPOINT_STRATEGIES: ReadonlySet<string> = new Set(["standard", "fixed", "
 const DISCOVERY_STRATEGIES: ReadonlySet<string> = new Set([
   "models-endpoint",
   "models.dev",
-  "oauth-quota",
   "runtime",
 ]);
 const AUTH_STRATEGIES: ReadonlySet<string> = new Set([
   "api-key",
   "openai-oauth",
   "opencode",
-  "gemini-oauth",
 ]);
 const TRANSPORT_STRATEGIES: ReadonlySet<string> = new Set([
   "codex",
@@ -545,13 +536,12 @@ const TRANSPORT_STRATEGIES: ReadonlySet<string> = new Set([
   "opencode-muse-responses",
 ]);
 const SETUP_SOURCES: ReadonlySet<string> = new Set(["apiKey", "baseUrl", "oauth"]);
-const MODEL_FILTERS: ReadonlySet<string> = new Set(["antigravity"]);
-const PICKER_GATES: ReadonlySet<string> = new Set(["catalog", "signin"]);
-const VISION_PREDICATES: ReadonlySet<string> = new Set(["antigravity"]);
+const MODEL_FILTERS: ReadonlySet<string> = new Set();
+const PICKER_GATES: ReadonlySet<string> = new Set(["catalog"]);
+const VISION_PREDICATES: ReadonlySet<string> = new Set();
 const SETTING_KINDS: ReadonlySet<string> = new Set(["secret", "url", "internal"]);
 const SETTINGS_PANELS: ReadonlySet<string> = new Set([
   "openai-auth",
-  "antigravity-auth",
   "mimo-auth",
   "opencode-auth",
   "ollama-generation",
@@ -1140,7 +1130,6 @@ const REASONING_CONTROLS: ReadonlySet<string> = new Set([
   "effort",
   "gemini-level",
   "gemini-budget",
-  "cloudcode-budget",
   "none",
 ]);
 
@@ -1186,7 +1175,7 @@ function parseReasoningRules(value: unknown, where: string): ProviderReasoningRu
       `${at}.control`,
     );
     if (
-      (control === "gemini-budget" || control === "cloudcode-budget") &&
+      control === "gemini-budget" &&
       efforts.some((level) => budgets[level] === undefined)
     )
       fail(at, "missing thinking budget");

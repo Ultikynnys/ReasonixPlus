@@ -112,14 +112,6 @@ describe("statusbar", () => {
     { label: "wk", remainingPct: 87.5, resetsAt: null },
   ]);
 
-  const ANTIGRAVITY_QUOTA = usageOf("antigravity-quota", "Antigravity", [
-    {
-      label: "plan",
-      remainingPct: 90,
-      resetsAt: Date.parse("2026-09-01T13:37:06Z"),
-    },
-  ]);
-
   describe("StatusBar quota display", () => {
     afterEach(() => {
       cleanup();
@@ -399,7 +391,7 @@ describe("statusbar", () => {
       expect(screen.queryByText(/off-peak|peak/)).toBeNull();
     });
 
-    it("hides the peak/off-peak chip on Antigravity (Gemini) tabs", () => {
+    it("hides the peak/off-peak chip on Gemini API tabs", () => {
       renderBar({ settings: { model: "gemini-3.6-flash" } as Settings });
       expect(screen.queryByText(/off-peak|peak/)).toBeNull();
     });
@@ -472,21 +464,6 @@ describe("statusbar", () => {
       expect(screen.getByText("balance")).toBeTruthy();
       expect(screen.queryByText(/58%\s*left/)).toBeNull();
       expect(screen.queryByText("codex")).toBeNull();
-    });
-
-    it("treats gpt-oss-* (Antigravity-served) models as Antigravity tabs, never OpenAI", () => {
-      renderBar({
-        settings: { model: "gpt-oss-120b-medium" } as Settings,
-        planUsage: ANTIGRAVITY_QUOTA,
-      });
-      // The Antigravity quota chips render — plan name + window %.
-      expect(screen.getByText(/90%\s*left/)).toBeTruthy();
-      expect(screen.getByText("Antigravity")).toBeTruthy();
-      // The OpenAI codex quota never leaks onto the tab despite the gpt- prefix.
-      expect(screen.queryByText(/58%\s*left/)).toBeNull();
-      expect(screen.queryByText("codex")).toBeNull();
-      expect(screen.queryByText("balance")).toBeNull();
-      expect(screen.queryByText(/\$ 0\./)).toBeNull();
     });
 
     it("falls back to the ChatGPT label when the plan is unknown", () => {
@@ -645,29 +622,6 @@ describe("statusbar", () => {
       });
       expect(screen.getByTitle(/set an API key/)).toBeTruthy();
       expect(screen.queryByTitle(/an API key is set/)).toBeNull();
-    });
-
-    it("shows only quota percentages for an Antigravity tab", () => {
-      renderBar({
-        settings: { model: "gemini-3.6-flash" } as Settings,
-        planUsage: ANTIGRAVITY_QUOTA,
-      });
-      expect(screen.getByText(/90%\s*left/)).toBeTruthy();
-      expect(screen.getByText("Antigravity")).toBeTruthy();
-      expect(screen.queryByText("balance")).toBeNull();
-      expect(screen.queryByText(/This session cost/)).toBeNull();
-      expect(screen.queryByText(/\$ 0\./)).toBeNull();
-    });
-
-    it("shows an em dash for the Antigravity chip when no quota data exists", () => {
-      renderBar({
-        settings: { model: "gemini-3.7-flash" } as Settings,
-        planUsage: null,
-      });
-      expect(screen.getByText("plan usage")).toBeTruthy();
-      expect(screen.getAllByText("-").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByTitle(/sign in to Google Antigravity/)).toBeTruthy();
-      expect(screen.queryByText("balance")).toBeNull();
     });
 
     it("shows the Go plan '% left' chip for an opencode tab", () => {

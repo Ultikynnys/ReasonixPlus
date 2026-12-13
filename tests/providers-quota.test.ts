@@ -1047,7 +1047,7 @@ describe("quota-failover", () => {
       ["429 resource package", 'Z.AI 429: {"error":{"message":"no resource package available"}}'],
       [
         "429 Gemini free-tier",
-        'Antigravity 429: {"error":{"message":"RESOURCE_EXHAUSTED: free usage limit reached"}}',
+        'Upstream 429: {"error":{"message":"RESOURCE_EXHAUSTED: free usage limit reached"}}',
       ],
       [
         "403 exhausted balance",

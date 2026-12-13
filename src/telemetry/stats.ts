@@ -48,7 +48,7 @@ export const DEEPSEEK_CONTEXT_TOKENS: Record<string, number> = {
   "gpt-5.6-sol": 300_000,
   "gpt-5.6-terra": 300_000,
   "gpt-5.6-luna": 300_000,
-  // Google Antigravity Gemini and Claude models: 1M token window.
+  // Gemini and Claude model windows.
   "gemini-3.5-flash-low": 1_000_000,
   "gemini-3.6-flash": 1_000_000,
   "gemini-3.7-flash": 1_000_000,

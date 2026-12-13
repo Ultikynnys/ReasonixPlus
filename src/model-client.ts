@@ -72,8 +72,6 @@ const AUTH_RESOLVERS: Readonly<
     if (session) return session;
     return freeModelAccount(ctx.wireModel);
   },
-  // Gemini authenticates through `geminiAuthResolver`, never a bearer key.
-  "gemini-oauth": () => undefined,
 };
 
 /** Per-request transports, keyed by the `client.transport` strategy in providers.json. */

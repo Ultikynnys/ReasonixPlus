@@ -55,16 +55,12 @@ describe("deriveModelCatalog", () => {
 
   it("centralizes discovered provider catalogs", () => {
     const catalog = deriveModelCatalog({
-      discoveredAntigravityModels: ["gemini-account-model", "chat_internal"],
       opencodeModels: ["dynamic-free"],
-      includeAntigravity: true,
     });
 
     expect(catalog.groups.find((group) => group.key === "opencode")?.models).toEqual([
       "dynamic-free",
     ]);
-    expect(catalog.antigravityModelIds).toContain("gemini-account-model");
-    expect(catalog.antigravityModelIds).not.toContain("chat_internal");
     expect(catalog.groups.map((group) => group.key)).not.toContain("custom");
   });
 
@@ -207,8 +203,6 @@ describe("deriveModelCatalog", () => {
         "gemini-3.8-flash-tiered",
         "big-pickle",
       ],
-      discoveredAntigravityModels: ["gemini-3.8-flash-tiered", "claude-sonnet-4-6"],
-      includeAntigravity: true,
       providerCatalogs: {
         experiential: {
           models: ["deepseek-v4.1-flash", "gpt-5.6-luna", "big-pickle"],
@@ -220,26 +214,15 @@ describe("deriveModelCatalog", () => {
     const values = catalog.groups.flatMap((group) => group.models);
     expect(values).toHaveLength(new Set(values).size);
     // The card a bare id routes to is the one that keeps it.
-    expect(catalog.groups.find((group) => group.key === "antigravity")!.models).toContain(
-      "gemini-3.8-flash-tiered",
-    );
     expect(catalog.groups.find((group) => group.key === "openai")!.models).toContain(
       "gpt-5.6-luna",
     );
   });
 
-  it("keeps a hidden provider's ownership stable", () => {
-    const catalog = deriveModelCatalog({
-      // Not signed into Antigravity, so its card is absent — but a bare
-      // `claude-sonnet-4-6` still routes to it, so OpenCode must qualify.
-      opencodeModels: ["claude-sonnet-4-6", "big-pickle"],
-    });
-
-    expect(catalog.groups.map((group) => group.key)).not.toContain("antigravity");
+  it("keeps an exclusive discovered model in its provider group", () => {
+    const catalog = deriveModelCatalog({ opencodeModels: ["claude-sonnet-4-6", "big-pickle"] });
     const opencode = catalog.groups.find((group) => group.key === "opencode")!.models;
-    expect(opencode).toContain("opencode/claude-sonnet-4-6");
-    expect(opencode).not.toContain("claude-sonnet-4-6");
-    // An OpenCode-exclusive id is still its own bare row.
+    expect(opencode).toContain("claude-sonnet-4-6");
     expect(opencode).toContain("big-pickle");
   });
 
@@ -256,8 +239,6 @@ describe("deriveModelCatalog", () => {
           "claude-sonnet-4-6",
           "big-pickle",
         ],
-        discoveredAntigravityModels: ["claude-sonnet-4-6"],
-        includeAntigravity: true,
         providerCatalogs: {
           // OpenCode and the Experiential gateway both resell ids the native
           // providers own, plus one id no native catalog lists.
@@ -276,13 +257,12 @@ describe("deriveModelCatalog", () => {
       expect(models("zai")).toContain("glm-5.3");
       expect(models("mimo")).toContain("mimo-v2.6-pro");
       expect(models("deepseek")).toContain("deepseek-v4-flash");
-      expect(models("antigravity")).toContain("claude-sonnet-4-6");
       // ...and each reseller carries its own qualified row.
       expect(models("opencode")).toContain("opencode/gpt-5.6-luna");
       expect(models("opencode")).toContain("opencode/glm-5.3");
       expect(models("opencode")).toContain("opencode/mimo-v2.6-pro");
       expect(models("opencode")).toContain("opencode/deepseek-v4-flash");
-      expect(models("opencode")).toContain("opencode/claude-sonnet-4-6");
+      expect(models("opencode")).toContain("claude-sonnet-4-6");
       expect(models("experiential")).toContain("experiential/gpt-5.6-luna");
       // An id no native catalog owns falls to OpenCode, the first reseller checked.
       expect(models("opencode")).toContain("deepseek-v4.1-flash");
@@ -293,11 +273,6 @@ describe("deriveModelCatalog", () => {
   );
 
   it("keys live catalogs by the provider id the tag resolver reads", () => {
-    // The antigravity picker group belongs to the `gemini` provider: a discovered
-    // id must reach the resolver under the provider id, not the group name.
-    expect(modelProviderHints({ discoveredAntigravityModels: ["gemini-x"] })).toEqual({
-      gemini: ["gemini-x"],
-    });
     expect(modelProviderHints({ opencodeModels: ["brand-new-free"] })).toEqual({
       opencode: ["brand-new-free"],
     });
@@ -324,12 +299,11 @@ describe("deriveModelCatalog", () => {
       // never read `OC` under an OpenAI header.
       const sources = {
         opencodeModels: ["mimo-v2.6-pro", "deepseek-v4-flash", "big-pickle"],
-        discoveredAntigravityModels: ["claude-sonnet-4-6", "gemini-3.7-flash-preview"],
         providerCatalogs: {
           experiential: { models: ["gpt-5.6-luna", "glm-5.3", "fable-9"], source: "live" as const },
         },
       };
-      const catalog = deriveModelCatalog({ ...sources, includeAntigravity: true });
+      const catalog = deriveModelCatalog(sources);
       const hints = modelProviderHints(sources);
 
       for (const group of catalog.groups) {

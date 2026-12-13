@@ -32,7 +32,7 @@ export function fixToolCallPairing(messages: ChatMessage[]): {
       for (const call of calls) {
         if (call.id) needed.add(call.id);
       }
-      // Gemini (Antigravity Code Assist) pairs tool results by function NAME,
+      // Gemini can pair tool results by function name,
       // not id: its client emits id-less tool_calls, so the tool message's
       // tool_call_id is "" while `name` carries the function name. Fall back to
       // name→stamped-id lookup so that exchange survives the pairing pass.

@@ -1,6 +1,6 @@
-import { modelReasoningEfforts, providerDeclared, providerSpec } from "@reasonix/core-utils";
+import { providerDeclared } from "@reasonix/core-utils";
 import { describe, expect, it, vi } from "vitest";
-import { DeepSeekClient, antigravityThinkingConfig } from "../src/client.js";
+import { DeepSeekClient } from "../src/client.js";
 import { effectiveReasoningEffort, supportedReasoningEfforts } from "../src/config.js";
 import { reasoningControl } from "../src/reasoning-control.js";
 import { buildResponsesPayload } from "../src/responses-api.js";
@@ -41,25 +41,6 @@ async function chatBody(
       : {}),
   });
   return body;
-}
-
-/** The Cloud Code request with the ladder the declaration gives it. Deliberately
- *  not `supportedReasoningEfforts`: that runs through model admission, which
- *  leaves an id only a signed-in account discovered ladderless on a clean box. */
-function geminiConfig(
-  model: string,
-  thinking: "enabled" | "disabled" | undefined,
-  reasoningEffort?: "low" | "medium" | "high",
-): Record<string, unknown> | undefined {
-  return antigravityThinkingConfig(
-    reasoningControl({
-      provider: "gemini",
-      model,
-      thinking,
-      reasoningEffort,
-      supported: modelReasoningEfforts("gemini", model),
-    }),
-  );
 }
 
 describe("effort on the chat-completions wire", () => {
@@ -110,67 +91,6 @@ describe("effort on the chat-completions wire", () => {
       expect(body.reasoning_effort).toBeUndefined();
     },
   );
-});
-
-describe("effort on the Cloud Code wire", () => {
-  it.skipIf(!providerDeclared("gemini"))("sends a thinkingLevel for Gemini 3 models", () => {
-    expect(geminiConfig("gemini-3.8-flash-tiered", "enabled", "low")).toEqual({
-      includeThoughts: true,
-      thinkingLevel: "low",
-    });
-    // A non-catalog id the account may discover still gets the generic 3.x ladder.
-    expect(geminiConfig("gemini-3.1-pro", "enabled", "medium")).toEqual({
-      includeThoughts: true,
-      thinkingLevel: "medium",
-    });
-  });
-
-  it.skipIf(!providerDeclared("gemini"))(
-    "takes the ladder from the declaration, not from model admission",
-    () => {
-      // Pins the trap that broke the build. gemini-3.1-pro is absent from the
-      // static catalog, so admission places it only through a discovery cache or
-      // a saved account; a clean runner fell back to another provider's ladder
-      // (deepseek has no medium, it aliases the level to high) and clamped. The
-      // declaration is what the wire answers to, and it is identical everywhere.
-      expect(providerSpec("gemini")?.models).not.toContain("gemini-3.1-pro");
-      expect(modelReasoningEfforts("gemini", "gemini-3.1-pro")).toEqual(["low", "medium", "high"]);
-    },
-  );
-
-  it.skipIf(!providerDeclared("gemini"))("sends a thinkingBudget for Gemini 2.5 models", () => {
-    expect(geminiConfig("gemini-2.5-flash", "enabled", "high")).toEqual({
-      includeThoughts: true,
-      thinkingBudget: 24576,
-    });
-    // Flash accepts 0 as "no thinking"; Pro is forced on, so a disable is moot.
-    expect(geminiConfig("gemini-2.5-flash", "disabled")).toEqual({
-      includeThoughts: false,
-      thinkingBudget: 0,
-    });
-    expect(geminiConfig("gemini-2.5-pro", "disabled")).toBeUndefined();
-    expect(geminiConfig("gemini-2.5-pro", "enabled", "high")).toEqual({
-      includeThoughts: true,
-      thinkingBudget: 32768,
-    });
-  });
-
-  it.skipIf(!providerDeclared("gemini"))(
-    "maps a Claude thinking build onto its budget keys",
-    () => {
-      expect(geminiConfig("claude-opus-4-6-thinking", "enabled", "medium")).toEqual({
-        include_thoughts: true,
-        thinking_budget: 16384,
-      });
-      // Without an effort there is nothing to say; leave the model's default alone.
-      expect(geminiConfig("claude-opus-4-6-thinking", "disabled")).toBeUndefined();
-    },
-  );
-
-  it.skipIf(!providerDeclared("gemini"))("sends nothing for a model with no depth control", () => {
-    expect(geminiConfig("gpt-oss-120b-medium", "enabled", "high")).toBeUndefined();
-    expect(geminiConfig("gemini-3.8-flash-tiered", undefined)).toBeUndefined();
-  });
 });
 
 describe("effort on the native Ollama wire", () => {

@@ -1478,15 +1478,6 @@ export interface SettingsEvent {
   };
   /** Selected managed mail integration. */
   mailProvider?: MailProvider;
-  /** Google Antigravity OAuth state — powers gemini-* models on the Antigravity quota. */
-  antigravityOAuth?: {
-    signedIn: boolean;
-    account?: string;
-    /** Exact model ids returned by Antigravity for this account. */
-    models?: string[];
-    /** Last OAuth flow failure — drives the status-bar Gemini auth chip until the next successful sign-in. */
-    flowError?: string;
-  };
   /** OpenCode Console device-flow OAuth state — unlocks the paid + Go
    *  subscription catalog. Never ships tokens, only the masked account. */
   opencodeOAuth?: {
@@ -1546,10 +1537,6 @@ export interface ModelEndpointInfo {
   openaiAuth?: "oauth" | "apiKey" | "none";
   /** Masked account email when signed in via OAuth. */
   oauthAccount?: string;
-  /** Auth source for gemini endpoints (Antigravity quota). */
-  antigravityAuth?: "oauth" | "none";
-  /** Masked Google account email when signed in via Antigravity OAuth. */
-  antigravityAccount?: string;
   /** Auth source for OpenCode endpoints (Zen/Go). */
   opencodeAuth?: "oauth" | "apiKey" | "none";
   /** Masked OpenCode account email when signed in via Console OAuth. */
@@ -1756,35 +1743,8 @@ export interface MiMoQuota {
   reason?: string;
 }
 
-/** The account's Google Antigravity (Gemini Code Assist) plan, from
- *  loadCodeAssist.currentTier. */
-export interface AntigravityPlan {
-  tierId: string;
-  name: string;
-  upgradeText?: string;
-  upgradeType?: string;
-  upgradeUri?: string;
-}
 
-/** One per-model quota window from retrieveUserQuota.buckets. */
-export interface AntigravityQuotaWindow {
-  modelId: string;
-  /** Fraction of the window already consumed, 0..1. */
-  usedFraction: number;
-  /** ISO timestamp when the window resets; absent when not a limited bucket. */
-  resetTime?: string;
-}
 
-/** Google Antigravity usage for the signed-in account (daemon source: the
- *  undocumented Code Assist `v1internal` API — loadCodeAssist for the plan,
- *  retrieveUserQuota for per-model windows). `null` payload means "no data" —
- *  not signed in or fetch failure — the UI degrades to no chip. */
-export interface AntigravityQuota {
-  plan: AntigravityPlan | null;
-  /** Per-model usage windows (already vertex-deduped, daemon-side). */
-  windows: AntigravityQuotaWindow[];
-  fetchedAt: number;
-}
 
 /** Dynamically fetched model list for the Ollama provider — driven by the
  *  picker's "Ollama" section so the hundreds of available models don't need

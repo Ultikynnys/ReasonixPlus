@@ -405,10 +405,6 @@ export function SettingsModal({
   onOAuthBegin: () => void;
   onOAuthCancel: () => void;
   onOAuthSignOut: () => void;
-  antigravityOAuthWaiting?: boolean;
-  onAntigravityOAuthBegin?: () => void;
-  onAntigravityOAuthCancel?: () => void;
-  onAntigravityOAuthSignOut?: () => void;
   opencodeOAuthWaiting: boolean;
   onOpencodeOAuthBegin: () => void;
   onOpencodeOAuthCancel: () => void;
@@ -2391,7 +2387,6 @@ function settingsProviderHints(
 ): Record<string, readonly string[]> {
   return modelProviderHints({
     providerCatalogs: settings.providerCatalogs,
-    discoveredAntigravityModels: settings.antigravityOAuth?.models,
     opencodeModels,
   });
 }
@@ -2473,9 +2468,7 @@ function PageModels({
 }) {
   const catalog = deriveModelCatalog({
     providerCatalogs: settings.providerCatalogs,
-    discoveredAntigravityModels: settings.antigravityOAuth?.models,
     opencodeModels,
-    includeAntigravity: Boolean(settings.antigravityOAuth?.signedIn),
     ollamaVisionModels,
     opencodeVisionModels,
   });
@@ -2911,9 +2904,7 @@ function PageFallbacks({
 }) {
   const catalog = deriveModelCatalog({
     providerCatalogs: settings.providerCatalogs,
-    discoveredAntigravityModels: settings.antigravityOAuth?.models,
     opencodeModels,
-    includeAntigravity: Boolean(settings.antigravityOAuth?.signedIn),
     ollamaVisionModels,
     opencodeVisionModels,
   });

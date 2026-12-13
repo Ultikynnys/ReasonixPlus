@@ -9,7 +9,6 @@ import {
   DEFAULT_DUPLICATE_SESSION_TOKENS,
   DEFAULT_MODEL,
   type DesktopOpenTab,
-  GEMINI_MODELS,
   MAX_ADVERSARIAL_REVIEW_ROUNDS,
   MAX_AUTO_COMPACT_TRIGGER,
   MIN_ADVERSARIAL_REVIEW_ROUNDS,
@@ -21,7 +20,6 @@ import {
   addProjectShellAllowed,
   anyProviderConfigured,
   clampAdversarialReviewRounds,
-  clearAntigravityOAuth,
   clearGlobalPathAllowed,
   clearGlobalShellAllowed,
   clearOpenAIOAuth,
@@ -85,7 +83,6 @@ import {
   resolveThemePreference,
   saveAdversarialReviewEnabled,
   saveAdversarialReviewRounds,
-  saveAntigravityOAuth,
   saveApiKey,
   saveAutoCompact,
   saveAutoCompactTrigger,
@@ -188,7 +185,7 @@ function writeConfig(fields: Record<string, unknown>, path: string): void {
 }
 
 describe("removed provider configuration", () => {
-  it("preserves legacy credentials and mappings without routing them", () => {
+  it("preserves unknown configuration without routing a retired mapping", () => {
     const dir = mkdtempSync(join(tmpdir(), "reasonix-legacy-"));
     const path = join(dir, "config.json");
     try {
@@ -196,14 +193,17 @@ describe("removed provider configuration", () => {
         path,
         JSON.stringify({
           models: { "legacy-model": { provider: "gemini" } },
-          antigravityOAuth: { accessToken: "legacy-token", refreshToken: "refresh", expiresAt: 1 },
+          legacyProviderData: { accessToken: "legacy-token" },
         }),
       );
       expect(providerForModel("legacy-model", path)).not.toBe("gemini");
       saveTheme("auto", path);
       const saved = readConfig(path);
       expect(saved.models?.["legacy-model"]).toEqual({ provider: "gemini" });
-      expect(saved.antigravityOAuth?.accessToken).toBe("legacy-token");
+      expect(
+        (saved as unknown as { legacyProviderData: { accessToken: string } }).legacyProviderData
+          .accessToken,
+      ).toBe("legacy-token");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -520,7 +520,7 @@ describe("config", () => {
       }
     });
 
-    it("providerForModel keeps OpenAI GPT ids separate from unified Antigravity ids", () => {
+    it("routes catalogued models to their providers", () => {
       expect(providerForModel("gpt-6-astra")).toBe("openai");
       expect(providerForModel("gpt-6-sol")).toBe("openai");
       expect(providerForModel("gpt-6-luna")).toBe("openai");
@@ -528,10 +528,7 @@ describe("config", () => {
       // The retired bare alias matches no catalog → the default endpoint family,
       // consistent with loadModel's stale-config clamp.
       expect(providerForModel("gpt-5.6")).toBe("deepseek");
-      expect(providerForModel("gpt-oss-120b-medium")).toBe("gemini");
-      expect(providerForModel("claude-sonnet-4-6")).toBe("gemini");
-      expect(providerForModel("claude-opus-4-6-thinking")).toBe("gemini");
-      expect(providerForModel("gemini-3.8-flash-tiered")).toBe("gemini");
+      expect(providerForModel("gemini-3.7-flash")).toBe("gemini-api");
       // A retired id is claimed by no catalog, so it takes the default family.
       expect(providerForModel("gemini-3.6-flash-medium")).toBe("deepseek");
       expect(providerForModel("glm-5.3-flash")).toBe("zai");
@@ -556,7 +553,7 @@ describe("config", () => {
         {
           models: {
             "gpt-4o-custom": { provider: "openai" },
-            "my-private-gateway-id": { provider: "gemini" },
+            "my-private-gateway-id": { provider: "gemini-api" },
             "deepseek-v4-flash": { provider: "zai" },
           },
         },
@@ -564,29 +561,9 @@ describe("config", () => {
       );
       // Custom ids now carry their declared provider.
       expect(providerForModel("gpt-4o-custom", path)).toBe("openai");
-      expect(providerForModel("my-private-gateway-id", path)).toBe("gemini");
+      expect(providerForModel("my-private-gateway-id", path)).toBe("gemini-api");
       // The explicit mapping overrides even catalog membership.
       expect(providerForModel("deepseek-v4-flash", path)).toBe("zai");
-    });
-
-    it("providerForModel: server-discovered Antigravity ids resolve to gemini", () => {
-      writeConfig(
-        {
-          antigravityOAuth: {
-            accessToken: "ya29.test",
-            refreshToken: "rt",
-            clientId: "cid",
-            expiresAt: 1,
-            models: ["custom-discovered-gemini", "gemini-3.7-flash-preview"],
-          },
-        },
-        path,
-      );
-      expect(providerForModel("custom-discovered-gemini", path)).toBe("gemini");
-      expect(providerForModel("gemini-3.7-flash-preview", path)).toBe("gemini");
-      // Undiscovered chat-shaped ids stay on the default family: the shape
-      // alone proves nothing.
-      expect(providerForModel("chat_99999", path)).toBe("deepseek");
     });
 
     it("readConfig drops models entries with an invalid provider", () => {
@@ -607,7 +584,7 @@ describe("config", () => {
     it("isKnownModelId requires positive evidence, never a name shape", () => {
       writeConfig({ models: { "gpt-4o-custom": { provider: "openai" } } }, path);
       expect(isKnownModelId("gpt-5.6-sol", path)).toBe(true);
-      expect(isKnownModelId("gpt-oss-120b-medium", path)).toBe(true);
+      expect(isKnownModelId("gemini-3.7-flash", path)).toBe(true);
       expect(isKnownModelId("ollama/llama3.1:latest", path)).toBe(true);
       expect(isKnownModelId("gpt-4o-custom", path)).toBe(true);
       expect(isKnownModelId("gpt-4o-unmapped", path)).toBe(false);
@@ -680,42 +657,6 @@ describe("config", () => {
     it("saveModel still rejects unknown ids (even gpt- prefixed) without a custom baseUrl", () => {
       expect(() => saveModel("gpt-4o-mini", path)).toThrow(/Unsupported model/);
       expect(() => saveModel("deepseek-made-up", path)).toThrow(/Unsupported model/);
-    });
-
-    it("saveModel and loadModel accept models the Antigravity account discovered", () => {
-      // Models reported by retrieveUserQuota are legitimately usable even though
-      // they are not in the static built-in catalog.
-      saveAntigravityOAuth(
-        {
-          accessToken: "at",
-          refreshToken: "rt",
-          expiresAt: Date.now() + 60_000,
-          models: ["gemini-3.5-flash-low", "custom-discovered-model"],
-        },
-        path,
-      );
-      saveModel("gemini-3.5-flash-low", path);
-      expect(loadModel(path)).toBe("gemini-3.5-flash-low");
-      saveModel("custom-discovered-model", path);
-      expect(loadModel(path)).toBe("custom-discovered-model");
-      expect(readConfig(path).model).toBe("custom-discovered-model");
-      expect(readConfig(path).models).toEqual({
-        "gemini-3.5-flash-low": { provider: "gemini" },
-        "custom-discovered-model": { provider: "gemini" },
-      });
-      saveAntigravityOAuth(
-        {
-          accessToken: "at",
-          refreshToken: "rt",
-          expiresAt: Date.now() + 60_000,
-          models: ["different-current-model"],
-        },
-        path,
-      );
-      expect(providerForModel("custom-discovered-model", path)).toBe("gemini");
-      expect(loadModel(path)).toBe("custom-discovered-model");
-      // An unsupported id still rejects even with a signed-in Antigravity account.
-      expect(() => saveModel("gpt-4o-mini", path)).toThrow(/Unsupported model/);
     });
 
     it("loadModel keeps gpt-5.6 ids on the official endpoints", () => {
@@ -798,98 +739,6 @@ describe("config", () => {
       expect(readConfig(path).openaiOAuth).toBeUndefined();
       // Clearing leaves unrelated fields intact.
       expect(readConfig(path).providerSettings?.openai?.apiKey).toBe("sk-openai-manual");
-    });
-
-    it("saveAntigravityOAuth / clearAntigravityOAuth round-trip", () => {
-      saveAntigravityOAuth(
-        {
-          accessToken: "at",
-          refreshToken: "rt",
-          expiresAt: 123,
-          account: "u@example.com",
-          projectId: "proj-1",
-          models: ["gemini-3.6-flash", "claude-sonnet-4-6-thinking"],
-        },
-        path,
-      );
-      expect(readConfig(path).antigravityOAuth).toEqual({
-        accessToken: "at",
-        refreshToken: "rt",
-        expiresAt: 123,
-        account: "u@example.com",
-        projectId: "proj-1",
-        models: ["gemini-3.6-flash", "claude-sonnet-4-6-thinking"],
-      });
-      clearAntigravityOAuth(path);
-      expect(readConfig(path).antigravityOAuth).toBeUndefined();
-    });
-
-    it("readConfig and saveAntigravityOAuth sanitize unusable Antigravity model ids", () => {
-      // Direct write simulates raw/legacy config containing unusable models
-      writeConfig(
-        {
-          antigravityOAuth: {
-            accessToken: "at",
-            refreshToken: "rt",
-            expiresAt: 123,
-            models: [
-              "chat_20706",
-              "chat_23310",
-              "tab_flash_lite_preview",
-              "gemini-2.5-pro",
-              "gemini-2.5-flash",
-              "gemini-3.1-pro-high",
-              "gemini-3.6-flash",
-              "claude-opus-4-6-thinking",
-            ],
-          },
-        },
-        path,
-      );
-      expect(readConfig(path).antigravityOAuth?.models).toEqual([
-        "gemini-3.6-flash",
-        "claude-opus-4-6-thinking",
-      ]);
-
-      // saveAntigravityOAuth also filters unusable models before writing
-      saveAntigravityOAuth(
-        {
-          accessToken: "at",
-          refreshToken: "rt",
-          expiresAt: 123,
-          models: [
-            "chat_20706",
-            "gemini-2.5-flash",
-            "gemini-3.7-flash",
-            "claude-sonnet-4-6-thinking",
-          ],
-        },
-        path,
-      );
-      expect(readConfig(path).antigravityOAuth?.models).toEqual([
-        "gemini-3.7-flash",
-        "claude-sonnet-4-6-thinking",
-      ]);
-    });
-
-    it("unified Antigravity ids route to the Cloud Code base URL", () => {
-      for (const id of GEMINI_MODELS) {
-        expect(providerForModel(id)).toBe("gemini");
-        expect(SUPPORTED_MODELS).toContain(id);
-      }
-      const ep = loadEndpointForModel("claude-sonnet-4-6", path);
-      expect(ep.baseUrl).toBe("https://daily-cloudcode-pa.googleapis.com");
-      expect(ep.apiKey).toBeUndefined();
-    });
-
-    it("anyProviderConfigured counts Antigravity OAuth", () => {
-      writeConfig({}, path);
-      expect(anyProviderConfigured(path)).toBe(false);
-      saveAntigravityOAuth(
-        { accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 60_000 },
-        path,
-      );
-      expect(anyProviderConfigured(path)).toBe(true);
     });
   });
 
@@ -1990,7 +1839,7 @@ describe("config", () => {
       expect(providerForModel("opencode/mimo-v2.6-pro", path)).toBe("opencode");
       expect(providerForModel("mimo/mimo-v2.6-pro", path)).toBe("mimo");
       expect(providerForModel("zai/glm-5.3-flash", path)).toBe("zai");
-      expect(providerForModel("gemini/gemini-3.8-flash-tiered", path)).toBe("gemini");
+      expect(providerForModel("gemini-api/gemini-3.7-flash", path)).toBe("gemini-api");
     });
 
     it("ignores unqualified and unroutable prefixes", () => {

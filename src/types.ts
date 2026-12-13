@@ -47,7 +47,7 @@ export type UserContentPart =
       fps?: number;
       media_resolution?: "default" | "max";
     }
-  /** Model-generated image (e.g. Antigravity's inlineData part) — output-side,
+  /** Model-generated image, output-side,
    *  carried on assistant messages so history/reload preserve it. */
   | { type: "image"; data_url: string; mime_type: string };
 
@@ -126,7 +126,7 @@ export interface RawUsage {
   cached_tokens?: number;
   /** Top-level cache-read count in the Anthropic/DigitalOcean spelling. */
   cache_read_input_tokens?: number;
-  /** Google Antigravity / Gemini usageMetadata names. */
+  /** Gemini usage metadata names. */
   promptTokenCount?: number;
   candidatesTokenCount?: number;
   totalTokenCount?: number;

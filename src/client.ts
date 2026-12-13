@@ -9,7 +9,6 @@ import {
   stripProviderQualifier,
 } from "@reasonix/core-utils";
 import { type EventSourceMessage, createParser } from "eventsource-parser";
-import { antigravityCloudCodeUrl, antigravityHeaders } from "./antigravity-oauth.js";
 import {
   DEFAULT_ZAI_CHAT_URL,
   DEFAULT_ZAI_CODING_CHAT_URL,
@@ -123,7 +122,7 @@ export class Usage {
       typeof u.output_tokens === "number" ||
       // Any cache-hit spelling (see cacheHitTokensFrom).
       cacheHitTokensFrom(u) !== undefined ||
-      // Google Antigravity / Gemini usageMetadata names.
+      // Gemini usage metadata names.
       typeof u.promptTokenCount === "number" ||
       typeof u.candidatesTokenCount === "number" ||
       typeof u.totalTokenCount === "number" ||
@@ -249,14 +248,7 @@ function toolResultText(content: ChatMessage["content"]): string {
     .join("\n");
 }
 
-/** Tool result body for a Cloud Code functionResponse, whose response must be a JSON object. */
-function toolResultContent(content: ChatMessage["content"]): Record<string, unknown> {
-  return { result: toolResultText(content) };
-}
-
-/** Text and image parts of one message, independent of wire shape: Cloud Code
- *  wraps them as `{text}`/`{inlineData}`, interactions as `{type}` parts. A linked
- *  image is its own case because neither wire can inline one. */
+/** Text and image parts of one message for the interactions wire. */
 type MessagePart =
   | { kind: "text"; text: string }
   | { kind: "image"; mimeType: string; data: string }
@@ -303,20 +295,6 @@ const CONTINUE_PROMPT = "Continue the conversation.";
  *  reached for something else (a server-side tool, for instance). */
 const ACTION_NOT_RUNNABLE = "the model asked for an action this client cannot run";
 
-/** One message's parts in Cloud Code's shape: text as `{text}`, an inlined image
- *  as `{inlineData}`, and a linked image as the same placeholder note the
- *  interactions builder uses, since that wire carries bytes rather than links. */
-function cloudCodeParts(
-  content: ChatMessage["content"],
-  textOnly = false,
-): Array<Record<string, unknown>> {
-  return messageParts(content, { textOnly }).map((part) => {
-    if (part.kind === "text") return { text: part.text };
-    if (part.kind === "imageLink") return { text: INLINE_IMAGES_ONLY };
-    return { inlineData: { mimeType: part.mimeType, data: part.data } };
-  });
-}
-
 /** Fields the Gemini function-declaration `Schema` type accepts (an OpenAPI 3.0
  *  subset). Google 400s on any other key ("Unknown name ..."), so bridged MCP
  *  schemas are whitelisted down to this set; draft-only keys are dropped. */
@@ -358,30 +336,6 @@ function normalizeGeminiType(value: unknown): { type?: string; nullable?: boolea
   return normalized;
 }
 
-/** Extract Gemini thoughtSignature from any known shape: camelCase or snake_case,
- *  on the part directly, nested inside functionCall, or as a standalone part. */
-function extractAntigravityThoughtSignature(part: any): string | undefined {
-  if (!part || typeof part !== "object") return undefined;
-  const sig =
-    part.thoughtSignature ??
-    part.thought_signature ??
-    part.functionCall?.thoughtSignature ??
-    part.functionCall?.thought_signature ??
-    part.function_call?.thoughtSignature ??
-    part.function_call?.thought_signature;
-  return typeof sig === "string" && sig.length > 0 ? sig : undefined;
-}
-
-/** Extract Gemini thoughtSignature from candidate or envelope level. */
-function extractEnvelopeThoughtSignature(inner: any, candidate: any): string | undefined {
-  const sig =
-    candidate?.thoughtSignature ??
-    candidate?.thought_signature ??
-    inner?.thoughtSignature ??
-    inner?.thought_signature;
-  return typeof sig === "string" && sig.length > 0 ? sig : undefined;
-}
-
 /** Recursively whitelist a tool `parameters` schema to the Gemini-safe subset,
  *  preserving nesting structure while dropping unsupported keywords. */
 function sanitizeGeminiSchema(params: unknown): unknown {
@@ -419,56 +373,6 @@ function sameMessage(a: ChatMessage, b: ChatMessage): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** The Anthropic-shaped budget a control sends on the Cloud Code wire, if any.
- *  The config builder and the output-allowance rule both read it, so a budget
- *  can never ship without an allowance above it. */
-function cloudCodeThinkingBudget(control: ReasoningControl): number | undefined {
-  return control.contract.control === "cloudcode-budget" ? control.budget : undefined;
-}
-
-/** Cloud Code thinkingConfig: Gemini takes levels/budgets, the Claude thinking
- *  builds take snake_case budgets, and include_thoughts only asks for the summary. */
-export function antigravityThinkingConfig(
-  control: ReasoningControl,
-): Record<string, unknown> | undefined {
-  const { contract } = control;
-  if (contract.control === "none") return undefined;
-  const toggled = control.thinking !== undefined;
-  const on = control.thinking !== "disabled";
-  if (contract.control === "gemini-level") {
-    if (!toggled && !control.effort) return undefined;
-    return {
-      ...(toggled ? { includeThoughts: on } : {}),
-      ...(control.effort ? { thinkingLevel: control.effort } : {}),
-    };
-  }
-  if (contract.control === "gemini-budget") {
-    // 0 is Google's documented "no thinking" value on the Flash builds, so an
-    // explicit disable does not need a level; an enabled request does.
-    if (!on) return { includeThoughts: false, thinkingBudget: 0 };
-    if (control.budget === undefined) return undefined;
-    return { includeThoughts: true, thinkingBudget: control.budget };
-  }
-  // A Claude thinking build cannot switch thinking off here, so a budget is the
-  // only thing worth sending; without one, leave the model's own default alone.
-  const budget = cloudCodeThinkingBudget(control);
-  if (budget === undefined) return undefined;
-  return { include_thoughts: on, thinking_budget: budget };
-}
-
-/** Cloud Code forwards a Claude budget straight to Anthropic, which rejects a
- *  request whose `max_tokens` is not strictly above `thinking.budget_tokens`.
- *  This is the output ceiling those builds accept. */
-export const CLAUDE_THINKING_MAX_OUTPUT_TOKENS = 64_000;
-
-/** The output allowance a Claude thinking budget needs: the caller's cap when it
- *  already fits above the budget, else the model ceiling. The result stays above
- *  the budget, so a preset past the ceiling still yields a valid pair. */
-export function claudeThinkingOutputTokens(budget: number, maxTokens: number | undefined): number {
-  if (maxTokens !== undefined && maxTokens > budget) return maxTokens;
-  return Math.max(CLAUDE_THINKING_MAX_OUTPUT_TOKENS, budget + 1);
-}
-
 /** A selected level outranks a
  *  bare "enabled" toggle because Ollama treats `true` as the model default and
  *  silently falls back to that default for a name the model never advertised. */
@@ -484,9 +388,7 @@ function ollamaThinkValue(
   return undefined;
 }
 
-/** Cloud Code thinkingConfig is an object; the Gemini API's interactions wire takes
- *  one `thinking_level` string. A disabled toggle has no field of its own there,
- *  so it maps to the API's lowest level (which reports no thought tokens). */
+/** A disabled toggle maps to the interactions API's lowest thinking level. */
 function interactionThinkingLevel(control: ReasoningControl): string | undefined {
   if (control.contract.control !== "gemini-level") return undefined;
   if (control.thinking === "disabled") return "minimal";
@@ -633,7 +535,7 @@ export interface ChatResponse {
   toolCalls: ToolCall[];
   usage: Usage;
   raw: unknown;
-  /** Model-generated image (Antigravity inlineData part) — data URL + mime. */
+  /** Model-generated image as a data URL and MIME type. */
   image?: { dataUrl: string; mimeType: string };
   /** Normalized reason the provider stopped without answering (refusal / safety /
    *  content filter). Undefined when the response shows no such signal. */
@@ -727,7 +629,7 @@ export interface StreamChunk {
   finishReason?: string;
   /** Normalized refusal / safety / filter reason, set once when the provider signals one. */
   stopReason?: string;
-  /** Model-generated image (Antigravity inlineData part) — data URL + mime. */
+  /** Model-generated image as a data URL and MIME type. */
   image?: { dataUrl: string; mimeType: string };
   /** Gemini 3.x thought signature seen in a part of its own, hoisted to chunk
    *  level so the assembler can attach it to a function call streamed earlier. */
@@ -825,10 +727,6 @@ export interface DeepSeekClientOptions {
   apiKeyResolver?: () => Promise<string | undefined>;
   /** Per-request transport override for plan-quota billing via Codex backend. */
   transportResolver?: () => Promise<ResolvedTransport | null>;
-  /** Per-request auth for gemini-* models (Antigravity quota): the Google OAuth
-   *  access token plus the Cloud Code companion project id. Returns null when
-   *  the user isn't signed in — gemini requests then fail with a clear error. */
-  geminiAuthResolver?: () => Promise<{ accessToken: string; projectId?: string } | null>;
   /** Skip the "No API key" constructor throw — for keyless endpoints like the
    *  local Ollama daemon, where the Authorization header is simply omitted. */
   allowMissingKey?: boolean;
@@ -904,14 +802,6 @@ export class DeepSeekClient {
   /** Set once a Z.AI Responses request is rejected but chat-completions
    *  accepts the key, so later requests skip the Responses attempt. */
   private zaiChatFallback = false;
-  private readonly geminiAuthResolver?: () => Promise<{
-    accessToken: string;
-    projectId?: string;
-  } | null>;
-  /** True when constructed as an Antigravity endpoint (geminiAuthResolver set):
-   *  the endpoint config decides the wire format; account-specific and
-   *  uncataloged ids carry no provider signal, so the name never routes. */
-  private readonly geminiMode: boolean;
   private _generatedSessionId: string | null = null;
   private nextChatRequestAt = 0;
 
@@ -925,19 +815,11 @@ export class DeepSeekClient {
   private readonly ollamaShowCache = new Map<string, OllamaShow>();
 
   constructor(opts: DeepSeekClientOptions = {}) {
-    // Keyless endpoints (local Ollama, Antigravity Gemini) must NOT fall back
+    // Keyless endpoints must NOT fall back
     // to the DEEPSEEK_API_KEY env — that would ship the DeepSeek key to whatever
     // the baseUrl points at.
-    const apiKey =
-      opts.apiKey ??
-      (opts.allowMissingKey || opts.geminiAuthResolver ? undefined : process.env.DEEPSEEK_API_KEY);
-    if (
-      !apiKey &&
-      !opts.apiKeyResolver &&
-      !opts.transportResolver &&
-      !opts.geminiAuthResolver &&
-      !opts.allowMissingKey
-    ) {
+    const apiKey = opts.apiKey ?? (opts.allowMissingKey ? undefined : process.env.DEEPSEEK_API_KEY);
+    if (!apiKey && !opts.apiKeyResolver && !opts.transportResolver && !opts.allowMissingKey) {
       throw new Error(
         "No authentication configured for the resolved model endpoint. Configure that provider's credentials or pass an authentication resolver to DeepSeekClient.",
       );
@@ -946,11 +828,7 @@ export class DeepSeekClient {
     this.apiKeyResolver = opts.apiKeyResolver;
     this.transportResolver = opts.transportResolver;
     this.opencodeOrgResolver = opts.opencodeOrgResolver;
-    this.geminiAuthResolver = opts.geminiAuthResolver;
     this.sessionId = opts.sessionId ?? null;
-    // A configured Antigravity auth resolver declares this client's endpoint
-    // — wire-format routing follows the endpoint, not the model id's name.
-    this.geminiMode = this.geminiAuthResolver !== undefined;
     let url = opts.baseUrl ?? resolveBaseUrlEnv() ?? "https://api.deepseek.com";
     // Manual trim — `/\/+$/` is O(n²) on slash-heavy non-matches per CodeQL js/polynomial-redos.
     while (url.endsWith("/")) url = url.slice(0, -1);
@@ -1486,7 +1364,6 @@ export class DeepSeekClient {
 
   /** Provider brand persisted in thrown HTTP errors and consumed by formatLoopError. */
   private _errorPrefix(model: string): string {
-    if (this.geminiMode) return "Antigravity";
     return providerSpec(providerForModel(model))?.errors.brands[0] ?? "Upstream";
   }
 
@@ -1556,12 +1433,6 @@ export class DeepSeekClient {
     }
     if (providerForModel(opts.model) === "ollama") {
       return this.chatOllama(opts);
-    }
-    // An Antigravity client is defined by its endpoint, not by the model name: a
-    // `gemini-2.5-flash` id that routes to the Gemini API elsewhere still runs on
-    // this client's Cloud Code auth.
-    if (this.geminiMode) {
-      return this.chatGemini(opts);
     }
     if (providerSpec(providerForModel(opts.model))?.wire.format === "gemini-interactions") {
       return this.chatInteractions(opts);
@@ -1855,150 +1726,7 @@ export class DeepSeekClient {
     return chunks;
   }
 
-  /** Resolve the Google OAuth token + Cloud Code project id for a gemini
-   *  request. Throws a clear error when the user isn't signed in. */
-  private async resolveGeminiAuth(): Promise<{ accessToken: string; projectId: string }> {
-    if (!this.geminiAuthResolver) {
-      throw new Error("Gemini models require Antigravity sign-in — no auth resolver configured.");
-    }
-    const auth = await this.geminiAuthResolver();
-    if (!auth?.accessToken) {
-      throw new Error(
-        "Not signed in to Google Antigravity — sign in from settings to use gemini models.",
-      );
-    }
-    if (!auth.projectId) {
-      throw new Error(
-        "Google Antigravity did not provide a companion project for Gemini quota. Sign out and sign in again.",
-      );
-    }
-    return { accessToken: auth.accessToken, projectId: auth.projectId };
-  }
-
-  /** Cloud Code non-streaming response — unwraps the `{response:{candidates,
-   *  usageMetadata}}` envelope into a ChatResponse. */
-  private parseAntigravityResponse(data: any): ChatResponse {
-    const inner = data?.response ?? {};
-    const candidate = inner.candidates?.[0];
-    const parts = candidate?.content?.parts ?? [];
-    let content = "";
-    let reasoning = "";
-    let image: { dataUrl: string; mimeType: string } | undefined;
-    const toolCalls: ToolCall[] = [];
-    // Gemini 3 can return a thought signature as a sibling of functionCall,
-    // inside functionCall, in a separate part, or in snake_case (thought_signature).
-    // Collect it from any location and backfill calls that lack one, or the echoed
-    // back continuation 400s with "Function call is missing a thought_signature".
-    let partThoughtSignature: string | undefined = extractEnvelopeThoughtSignature(
-      inner,
-      candidate,
-    );
-    for (const part of parts) {
-      // `thought: true` marks a thought-summary part — capture it as reasoning,
-      // not answer text, so it persists as reasoning_content.
-      if (typeof part.text === "string") {
-        if (part.thought === true) reasoning += part.text;
-        else content += part.text;
-      }
-      const sig = extractAntigravityThoughtSignature(part);
-      if (sig) partThoughtSignature = sig;
-      const inline = part.inlineData ?? part.inline_data;
-      if (inline?.data && inline?.mimeType) {
-        image = {
-          dataUrl: `data:${inline.mimeType};base64,${inline.data}`,
-          mimeType: inline.mimeType,
-        };
-      }
-      const fc = part.functionCall ?? part.function_call;
-      if (fc) {
-        const callSig = sig ?? partThoughtSignature;
-        toolCalls.push({
-          id: fc.id ?? globalThis.crypto.randomUUID(),
-          type: "function" as const,
-          function: {
-            name: fc.name ?? "",
-            arguments: JSON.stringify(fc.args ?? {}),
-          },
-          // Part.thought_signature is a SIBLING of functionCall, not nested.
-          ...(callSig ? { thoughtSignature: callSig } : {}),
-        });
-      }
-    }
-    // The signature part can trail the functionCall part in the same message;
-    // backfill any call built before the signature was seen.
-    if (partThoughtSignature) {
-      for (const tc of toolCalls) {
-        if (!tc.thoughtSignature) tc.thoughtSignature = partThoughtSignature;
-      }
-    }
-    return {
-      content,
-      reasoningContent: reasoning || null,
-      toolCalls,
-      image,
-      usage: this.usageForAntigravity(inner.usageMetadata),
-      raw: data,
-      stopReason: normalizeStopReason({
-        finishReason: candidate?.finishReason ?? inner.promptFeedback?.blockReason,
-      }),
-    };
-  }
-
-  /** Normalize Google Antigravity / Gemini usageMetadata into a standard Usage record. */
-  private usageForAntigravity(usage: any): Usage {
-    if (!usage) return new Usage();
-    const promptTokens = usage.promptTokenCount ?? usage.prompt_token_count ?? 0;
-    const completionTokens = usage.candidatesTokenCount ?? usage.candidates_token_count ?? 0;
-    const totalTokens =
-      usage.totalTokenCount ?? usage.total_token_count ?? promptTokens + completionTokens;
-    const cacheHitTokens = cacheHitTokensFrom(usage) ?? 0;
-    const cacheMissTokens =
-      usage.prompt_cache_miss_tokens ?? Math.max(0, promptTokens - cacheHitTokens);
-    return new Usage(promptTokens, completionTokens, totalTokens, cacheHitTokens, cacheMissTokens);
-  }
-
-  private async fetchAntigravity(
-    path: string,
-    accessToken: string,
-    init: RequestInit,
-  ): Promise<Response> {
-    const origin = antigravityCloudCodeUrl();
-    return this._fetch(`${origin}${path}`, {
-      ...init,
-      headers: { ...antigravityHeaders(accessToken), ...init.headers },
-    });
-  }
-
-  private async antigravityUpstreamError(resp: Response): Promise<Error> {
-    const body = await resp.text().catch(() => "");
-    if (resp.status === 403 && body.includes("SUBSCRIPTION_REQUIRED")) {
-      return new Error(
-        "Google Antigravity rejected this request as licensed Gemini Code Assist access (#3501). Sign out and sign in again so Reasonix+ can refresh the current Antigravity client identity, companion project, and account model catalog. The selected model was not downgraded or retried.",
-      );
-    }
-    return new Error(`Antigravity ${resp.status}: ${body}`);
-  }
-
-  /** Cloud Code non-streaming request — `POST /v1internal:generateContent`. */
-  private async chatGemini(opts: ChatRequestOptions): Promise<ChatResponse> {
-    const auth = await this.resolveGeminiAuth();
-    const { signal, timer } = this.withTimeout(opts.signal);
-    try {
-      const resp = await this.fetchAntigravity("/v1internal:generateContent", auth.accessToken, {
-        method: "POST",
-        body: stringifyJsonTransport(this.buildAntigravityPayload(opts, auth.projectId)),
-        signal,
-      });
-      if (!resp.ok) {
-        throw await this.antigravityUpstreamError(resp);
-      }
-      return this.parseAntigravityResponse(await resp.json());
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** Shared SSE read loop for the Gemini and chat streaming paths: drains `queue`,
+  /** Shared SSE read loop for streaming paths: drains `queue`,
    *  feeds the parser, wraps read errors, and releases the reader on exit. */
   private async *pumpSse(
     body: ReadableStream<Uint8Array>,
@@ -2045,279 +1773,6 @@ export class DeepSeekClient {
       opts.cleanup();
       reader.releaseLock();
     }
-  }
-
-  /** Cloud Code streaming request — `POST /v1internal:streamGenerateContent?alt=sse`.
-   *  Each SSE event carries a `{response:{candidates,usageMetadata}}` envelope. */
-  private async *streamGemini(opts: ChatRequestOptions): AsyncGenerator<StreamChunk> {
-    const auth = await this.resolveGeminiAuth();
-    const { signal, timer, timedOut } = this.withTimeout(opts.signal);
-    let resp: Response;
-    try {
-      resp = await this.fetchAntigravity(
-        "/v1internal:streamGenerateContent?alt=sse",
-        auth.accessToken,
-        {
-          method: "POST",
-          headers: { accept: "text/event-stream" },
-          body: stringifyJsonTransport(this.buildAntigravityPayload(opts, auth.projectId)),
-          signal,
-        },
-      );
-    } catch (err) {
-      clearTimeout(timer);
-      throw err;
-    }
-    if (!resp.ok || !resp.body) {
-      clearTimeout(timer);
-      throw await this.antigravityUpstreamError(resp);
-    }
-    const queue: StreamChunk[] = [];
-    let nextToolCallIndex = 0;
-    let done = false;
-    const parser = createParser({
-      onEvent: (ev: EventSourceMessage) => {
-        if (!ev.data || ev.data === "[DONE]") {
-          done = true;
-          return;
-        }
-        try {
-          const json = JSON.parse(ev.data);
-          queue.push(...this.parseAntigravityStreamChunks(json, () => nextToolCallIndex++));
-        } catch {
-          /* skip malformed sse frame */
-        }
-      },
-    });
-    yield* this.pumpSse(resp.body, parser, queue, {
-      isDone: () => done,
-      timedOut: () => timedOut(),
-      cleanup: () => clearTimeout(timer),
-    });
-  }
-
-  /** Map one Cloud Code SSE envelope to zero or more StreamChunks. */
-  private parseAntigravityStreamChunks(json: any, nextToolCallIndex: () => number): StreamChunk[] {
-    const inner = json?.response;
-    if (!inner) return [];
-    const chunks: StreamChunk[] = [];
-    const chunk: StreamChunk = { raw: json };
-    if (inner.usageMetadata) {
-      chunk.usage = this.usageForAntigravity(inner.usageMetadata);
-    }
-    const candidate = inner.candidates?.[0];
-    if (candidate?.finishReason) chunk.finishReason = candidate.finishReason;
-    const streamStopReason = normalizeStopReason({ finishReason: candidate?.finishReason });
-    if (streamStopReason) chunk.stopReason = streamStopReason;
-    const parts = candidate?.content?.parts ?? [];
-    // The thought signature may arrive in a part of its own (`{ text: "",
-    // thoughtSignature }`), on the functionCall part itself, or in snake_case
-    // (`thought_signature`). Scan the whole envelope first so a call in the
-    // same frame still gets it when the signature part trails it.
-    let envelopeThoughtSignature: string | undefined = extractEnvelopeThoughtSignature(
-      inner,
-      candidate,
-    );
-    for (const part of parts) {
-      const sig = extractAntigravityThoughtSignature(part);
-      if (sig) envelopeThoughtSignature = sig;
-    }
-    for (const part of parts) {
-      if (typeof part.text === "string" && part.text.length > 0) {
-        // Gemini marks thought-summary parts with `thought: true`; keep them on
-        // the reasoning channel so they render as thinking and persist as
-        // reasoning_content instead of leaking into the answer text.
-        if (part.thought === true) {
-          chunk.reasoningDelta = (chunk.reasoningDelta ?? "") + part.text;
-        } else {
-          chunk.contentDelta = (chunk.contentDelta ?? "") + part.text;
-        }
-      }
-      const inline = part.inlineData ?? part.inline_data;
-      if (inline?.data && inline?.mimeType) {
-        chunk.image = {
-          dataUrl: `data:${inline.mimeType};base64,${inline.data}`,
-          mimeType: inline.mimeType,
-        };
-      }
-      const fc = part.functionCall ?? part.function_call;
-      if (fc) {
-        const callSig = extractAntigravityThoughtSignature(part) ?? envelopeThoughtSignature;
-        chunks.push({
-          raw: json,
-          toolCallDelta: {
-            index: nextToolCallIndex(),
-            id: fc.id ?? globalThis.crypto.randomUUID(),
-            name: fc.name,
-            argumentsDelta: JSON.stringify(fc.args ?? {}),
-            // Gemini 3.x requires the model's thoughtSignature to be echoed back
-            // unchanged on the next request, or the tool continuation 400s.
-            ...(callSig ? { thoughtSignature: callSig } : {}),
-          },
-        });
-      }
-    }
-    // Surface the envelope signature at chunk level so the assembler can
-    // backfill a call whose signature arrived in a later SSE frame.
-    if (envelopeThoughtSignature !== undefined) chunk.thoughtSignature = envelopeThoughtSignature;
-    if (
-      chunk.contentDelta !== undefined ||
-      chunk.reasoningDelta !== undefined ||
-      chunk.usage !== undefined ||
-      chunk.finishReason !== undefined ||
-      chunk.stopReason !== undefined ||
-      chunk.image !== undefined ||
-      chunk.thoughtSignature !== undefined
-    ) {
-      chunks.unshift(chunk);
-    }
-    return chunks;
-  }
-
-  /** Cloud Code request body — `{ model, project, request: { contents,
-   *  systemInstruction, generationConfig, tools, toolConfig } }`. */
-  private buildAntigravityPayload(
-    opts: ChatRequestOptions,
-    projectId?: string,
-  ): Record<string, unknown> {
-    const contents: Array<{
-      role: "user" | "model";
-      parts: Array<Record<string, unknown>>;
-    }> = [];
-    let systemInstruction: string | undefined;
-    // Gemini requires alternating user/model content turns. Keep all parts for
-    // adjacent same-role messages in one content, including a functionResponse
-    // followed by the next user instruction.
-    const pushContent = (role: "user" | "model", parts: Array<Record<string, unknown>>): void => {
-      if (parts.length === 0) return;
-      const previous = contents.at(-1);
-      if (previous?.role === role) {
-        previous.parts.push(...parts);
-        return;
-      }
-      contents.push({ role, parts });
-    };
-    // Consecutive tool messages (results of one parallel assistant turn) must
-    // be coalesced into a single `user` content with one functionResponse per
-    // result. Gemini rejects a `role: "function"` content.
-    let pendingFunctionResponses: Array<Record<string, unknown>> = [];
-    const ledger = new GeminiCallLedger(opts.model);
-    ledger.rememberFromTranscript(opts.messages);
-    const flushFunctionResponses = (): void => {
-      if (pendingFunctionResponses.length === 0) return;
-      pushContent("user", pendingFunctionResponses);
-      pendingFunctionResponses = [];
-    };
-
-    for (const msg of opts.messages) {
-      switch (msg.role) {
-        case "system": {
-          systemInstruction = appendSystemInstruction(systemInstruction, messageText(msg, true));
-          break;
-        }
-        case "user": {
-          flushFunctionResponses();
-          // Gemini rejects contents with zero parts; drop them defensively.
-          pushContent("user", cloudCodeParts(msg.content));
-          break;
-        }
-        case "assistant": {
-          flushFunctionResponses();
-          const parts: Array<Record<string, unknown>> = [];
-          parts.push(...cloudCodeParts(msg.content, true));
-          const messageSignature = msg.tool_calls
-            ?.map((c) => callThoughtSignature(c))
-            .find((sig) => sig !== undefined);
-
-          for (const tc of msg.tool_calls ?? []) {
-            const id = tc.id ?? globalThis.crypto.randomUUID();
-            ledger.noteCall(tc, id);
-            const call: Record<string, unknown> = {
-              id,
-              name: tc.function.name,
-              args: parseToolCallArguments(tc.function.arguments),
-            };
-            // Echo the model's thought signature back unchanged as a SIBLING of
-            // functionCall — Part.thought_signature is a top-level field, not a
-            // nested functionCall field. Nesting it 400s (INVALID_ARGUMENT:
-            // "Function call is missing a thought_signature").
-            const part: Record<string, unknown> = { functionCall: call };
-            const signature = ledger.signatureFor({
-              thoughtSignature: callThoughtSignature(tc) ?? messageSignature,
-            });
-            if (signature) part.thoughtSignature = signature;
-            parts.push(part);
-          }
-          pushContent("model", parts);
-          break;
-        }
-        case "tool": {
-          const { name, id } = ledger.resultFor(msg);
-          if (name.length === 0) break;
-          pendingFunctionResponses.push({
-            functionResponse: {
-              ...(id ? { id } : {}),
-              name,
-              response: toolResultContent(msg.content),
-            },
-          });
-          break;
-        }
-      }
-    }
-    flushFunctionResponses();
-    // Gemini requires conversations to start with a user turn. If the first turn
-    // is a model turn (e.g. from an assistant summary message or history trimming),
-    // prepend a synthetic user turn so the conversation starts with user and any
-    // subsequent function calls come immediately after a user turn.
-    if (contents.length > 0 && contents[0]?.role === "model") {
-      contents.unshift({
-        role: "user",
-        parts: [{ text: CONTINUE_PROMPT }],
-      });
-    }
-    const request: Record<string, unknown> = { contents };
-    const wireModel = stripProviderQualifier(opts.model);
-    const control = reasoningControl({
-      provider: "gemini",
-      model: wireModel,
-      reasoningEffort: opts.reasoningEffort,
-      thinking: opts.thinking,
-      supported: supportedReasoningEfforts(opts.model),
-    });
-    const thinkingBudget = cloudCodeThinkingBudget(control);
-    const maxOutputTokens =
-      thinkingBudget === undefined
-        ? opts.maxTokens
-        : claudeThinkingOutputTokens(thinkingBudget, opts.maxTokens);
-    const generationConfig: Record<string, unknown> = {
-      ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-    };
-    const thinkingConfig = antigravityThinkingConfig(control);
-    if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
-    if (Object.keys(generationConfig).length > 0) request.generationConfig = generationConfig;
-    if (systemInstruction) {
-      request.systemInstruction = { role: "user", parts: [{ text: systemInstruction }] };
-    }
-    if (opts.tools?.length) {
-      request.tools = [
-        {
-          functionDeclarations: opts.tools.map((t) => ({
-            name: t.function.name,
-            description: t.function.description,
-            parameters: sanitizeGeminiSchema(t.function.parameters),
-          })),
-        },
-      ];
-      request.toolConfig = { functionCallingConfig: { mode: "AUTO" } };
-    }
-    return {
-      model: wireModel,
-      project: projectId,
-      user_prompt_id: globalThis.crypto.randomUUID(),
-      request,
-    };
   }
 
   /** Collect a streaming response into a single ChatResponse — used when the
@@ -2579,10 +2034,6 @@ export class DeepSeekClient {
     const provider = providerForModel(opts.model);
     if (provider === "ollama") {
       yield* this.streamOllama(opts);
-      return;
-    }
-    if (this.geminiMode) {
-      yield* this.streamGemini(opts);
       return;
     }
     if (providerSpec(provider)?.wire.format === "gemini-interactions") {

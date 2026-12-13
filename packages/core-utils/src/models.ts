@@ -71,42 +71,6 @@ export const OPENCODE_GO_MODELS: readonly string[] = tierCatalogOf("opencode");
  *  fallback only; a bare id that another catalog also serves keeps routing there. */
 export const EXPERIENTIAL_MODELS: readonly string[] = catalogOf("experiential");
 
-/** Unified models served through Google Antigravity OAuth and Cloud Code.
- *  Offline fallback only: live discovery via retrieveUserQuota is the truth. */
-export const ANTIGRAVITY_MODELS: readonly string[] = catalogOf("gemini");
-
-/** Compatibility export for existing consumers. */
-export const GEMINI_MODELS = ANTIGRAVITY_MODELS;
-
-/** Drops unusable Antigravity ids: internal chat/tab routing ids, duplicate
- *  vertex buckets, and legacy Gemini models between 2.0 and 3.1 inclusive. */
-export function isUsableAntigravityModel(modelId: string | undefined | null): boolean {
-  if (typeof modelId !== "string") return false;
-  const trimmed = modelId.trim();
-  if (!trimmed) return false;
-  if (trimmed.endsWith("_vertex")) return false;
-  if (trimmed.startsWith("chat_") || trimmed.startsWith("tab_")) return false;
-
-  const geminiMatch = trimmed.match(/^gemini-(\d+)(?:\.(\d+))?/i);
-  if (geminiMatch) {
-    const major = Number.parseInt(geminiMatch[1]!, 10);
-    const minor = geminiMatch[2] !== undefined ? Number.parseInt(geminiMatch[2], 10) : 0;
-    if (major === 2 || (major === 3 && minor <= 1)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-export function isAntigravityModel(model: string | undefined | null): boolean {
-  return (
-    typeof model === "string" &&
-    isUsableAntigravityModel(model) &&
-    (model.startsWith("gemini-") || model.startsWith("claude-") || model.startsWith("gpt-oss-"))
-  );
-}
-
 /** Model ids offered by the default endpoints and desktop model pickers: every
  *  provider whose registry entry opts into `knownCatalog`, in display order. */
 export const KNOWN_MODELS: readonly string[] = providerSpecsInOrder()
@@ -315,7 +279,6 @@ export function stripProviderQualifier(model: string): string {
 interface VisionRule {
   models: ReadonlySet<string>;
   patterns: readonly RegExp[];
-  antigravity: boolean;
   stripSchemeAndTag: boolean;
   /** A runtime sync may replace this catalog, so a caller-provided set wins. */
   refreshable: boolean;
@@ -329,7 +292,6 @@ const VISION_RULES: readonly VisionRule[] = providerSpecsInOrder()
     return {
       models: setOf(rule.models ?? []),
       patterns: (rule.patterns ?? []).map((pattern) => new RegExp(pattern)),
-      antigravity: rule.predicate === "antigravity",
       stripSchemeAndTag: rule.stripSchemeAndTag === true,
       refreshable: rule.refreshable === true,
     };
@@ -360,7 +322,6 @@ export function modelAcceptsImages(
     // A refreshed catalog replaces the static set for the provider allowing it.
     const models = rule.refreshable && opencodeVision ? opencodeVision : rule.models;
     const candidate = rule.stripSchemeAndTag ? stripOllamaSchemeAndTag(model) : wireId;
-    if (rule.antigravity && isAntigravityModel(wireId)) return true;
     if (models.has(candidate)) return true;
     if (rule.patterns.some((pattern) => pattern.test(candidate))) return true;
   }

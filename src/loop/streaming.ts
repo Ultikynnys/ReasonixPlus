@@ -34,7 +34,7 @@ export interface StreamModelResult {
   finishReason?: string;
   /** Normalized refusal / safety / filter reason, when the provider signalled one. */
   stopReason?: string;
-  /** Model-generated image (Antigravity inlineData part) — data URL + mime. */
+  /** Model-generated image as a data URL and MIME type. */
   image?: { dataUrl: string; mimeType: string };
   /** Exact-periodic output detected while the provider was still streaming. */
   repetitionStall?: {

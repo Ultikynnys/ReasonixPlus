@@ -346,15 +346,6 @@ export interface TranslationSchema {
     ollamaTimeout: string;
     ollamaRate: string;
     ollamaServer: string;
-    antigravityAuth: string;
-    antigravityCredits: string;
-    antigravityPermission: string;
-    antigravityNotFound: string;
-    antigravityRequest: string;
-    antigravityContext: string;
-    antigravityTimeout: string;
-    antigravityRate: string;
-    antigravityServer: string;
     zaiAuth: string;
     zaiCredits: string;
     zaiPermission: string;

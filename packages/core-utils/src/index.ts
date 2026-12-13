@@ -75,7 +75,6 @@ export type {
   RateSchedule,
 } from "./rate-periods.js";
 export {
-  antigravityUsageView,
   codexUsageView,
   mimoUsageView,
   ollamaUsageView,
@@ -97,10 +96,8 @@ export type {
   SyntheticQuotaWindow,
 } from "./provider-usage.js";
 export {
-  ANTIGRAVITY_MODELS,
   DEFAULT_MODEL,
   EXPERIENTIAL_MODELS,
-  GEMINI_MODELS,
   GPT56_MODELS,
   KNOWN_MODELS,
   MIMO_MODELS,
@@ -114,8 +111,6 @@ export {
   PROVIDER_MODEL_PRECEDENCE,
   SUPPORTED_OFFICIAL_MODELS,
   ZAI_MODELS,
-  isAntigravityModel,
-  isUsableAntigravityModel,
   modelAcceptsAudioVideo,
   modelAcceptsImages,
   modelDisplayLabel,
@@ -405,9 +400,6 @@ export type {
   NeedsSetupEvent,
   SettingsEvent,
   SettingsPayload,
-  AntigravityPlan,
-  AntigravityQuota,
-  AntigravityQuotaWindow,
   BalanceInfoItem,
   BalanceEvent,
   CodexQuota,

@@ -152,8 +152,8 @@ export function StatusBar({
   const showCtxUsage = settings?.statusBar?.showCtxUsage ?? true;
   // The tab's provider comes from the daemon-resolved endpoint info
   // (`ModelEndpointInfo.provider`), NEVER from the model name — a name doesn't
-  // imply its provider (gpt-oss-* ids are served by Antigravity; custom gateway
-  // ids can carry any shape). Absent endpoint info (pre-protocol daemons)
+  // imply its provider; custom gateway ids can carry any shape.
+  // Absent endpoint info (pre-protocol daemons)
   // falls back to the resolver's DeepSeek default family.
   const ep = settings?.modelEndpoint;
   // Chip selection reads the provider's declaration, never its id: every chip

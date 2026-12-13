@@ -3681,7 +3681,6 @@ async function readOpenrouterUsage(tab: Tab, options: { force?: boolean }): Prom
 const USAGE_READERS: Record<ProviderProbeStrategy, UsageReader> = {
   "codex-oauth": readCodexUsage,
   "ollama-balance": readOllamaUsage,
-  "antigravity-quota": async () => ({ usage: null, status: "failed", reason: "provider-removed" }),
   "zai-monitor": readZaiUsage,
   "mimo-console": readMiMoUsage,
   "experiential-spend": readExperientialUsage,

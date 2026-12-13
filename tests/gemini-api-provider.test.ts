@@ -1,6 +1,4 @@
-// The Gemini API provider (`gemini-api`): Google's step_list interactions wire,
-// separate from the Antigravity-served `gemini` catalog. Every expectation comes
-// from the declaration plus the shapes the live API returns.
+// The Gemini API provider uses Google's step_list interactions wire.
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

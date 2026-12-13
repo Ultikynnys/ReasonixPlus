@@ -35,27 +35,6 @@ their own catalog keys. OpenCode cannot inherit one ladder for all resold models
 The Experiential gateway owns route admission and downward coercion; requests
 retain the selected level rather than guessing the hidden upstream route.
 
-The Google sign-in transport is Cloud Code, not the native Anthropic API.
-Non-Gemini models never receive Gemini thinkingLevel. Cloud Code Claude thinking
-models use the budget shape demonstrated by the upstream adapter:
-https://raw.githubusercontent.com/NoeFabris/opencode-antigravity-auth/main/src/plugin/transform/claude.ts
-There is no public authoritative Cloud Code effort specification. Budget support
-is compatibility evidence, not a claim of native Anthropic effort support.
-
-## Application budget presets
-
-Budget labels are application presets, not vendor-defined effort enums:
-
-| Family | low | medium | high |
-| --- | --- | --- | --- |
-| Gemini 2.5 Pro | 1024 | 8192 | 32768 |
-| Gemini 2.5 Flash | 1024 | 8192 | 24576 |
-| Cloud Code Claude thinking | 8192 | 16384 | 32768 |
-
-Budgets must leave output-token headroom. Cloud Code forwards a Claude budget to
-Anthropic, which rejects a request whose `max_tokens` is not strictly above
-`thinking.budget_tokens`: a request without a larger cap claims the 64K output
-ceiling. includeThoughts controls returned summaries, not reasoning depth.
 Explicit thinking disabled wins over effort where the model permits disabling;
 forced-thinking models retain a valid enabled control. MiMo's tool-thinking
 preference applies on both Chat and Responses.

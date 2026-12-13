@@ -5,7 +5,6 @@ import { PROVIDER_SPECS, ROUTABLE_PROVIDER_SPECS, specForProvider } from "@reaso
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_EXPERIENTIAL_CHAT_URL,
-  DEFAULT_GEMINI_CHAT_URL,
   DEFAULT_MIMO_CHAT_URL,
   DEFAULT_OLLAMA_CHAT_URL,
   DEFAULT_OPENCODE_CHAT_URL,
@@ -27,6 +26,8 @@ const PROVIDER_ENV_KEYS = [
   "DEEPSEEK_API_BASE_URL",
   "OPENAI_API_KEY",
   "OPENAI_BASE_URL",
+  "GEMINI_API_KEY",
+  "GEMINI_API_BASE_URL",
   "ZAI_API_KEY",
   "ZAI_BASE_URL",
   "MIMO_API_KEY",
@@ -84,7 +85,9 @@ describe("provider configuration", () => {
     expect(DEFAULT_ZAI_CHAT_URL).toBe(specForProvider("zai").endpoint.default);
     expect(DEFAULT_MIMO_CHAT_URL).toBe(specForProvider("mimo").endpoint.default);
     expect(DEFAULT_OLLAMA_CHAT_URL).toBe(specForProvider("ollama").endpoint.default);
-    expect(DEFAULT_GEMINI_CHAT_URL).toBe(specForProvider("gemini").endpoint.default);
+    expect(specForProvider("gemini-api").endpoint.default).toBe(
+      "https://generativelanguage.googleapis.com/v1beta",
+    );
     expect(DEFAULT_OPENCODE_CHAT_URL).toBe(
       specForProvider("opencode").endpoint.tiers.zen ??
         specForProvider("opencode").endpoint.default,
@@ -97,8 +100,8 @@ describe("provider configuration", () => {
       baseUrl: DEFAULT_ZAI_CHAT_URL,
       apiKey: undefined,
     });
-    expect(loadEndpointForModel("gemini-3.8-flash-tiered", path)).toEqual({
-      baseUrl: DEFAULT_GEMINI_CHAT_URL,
+    expect(loadEndpointForModel("gemini-3.7-flash", path)).toEqual({
+      baseUrl: specForProvider("gemini-api").endpoint.default,
       apiKey: undefined,
     });
   });
@@ -134,12 +137,7 @@ describe("provider configuration", () => {
     writeConfig({ mimoBaseUrl: "https://mimo.test/v1" }, path);
     expect(anyProviderConfigured(path)).toBe(true);
 
-    writeConfig(
-      {
-        antigravityOAuth: { accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 60_000 },
-      },
-      path,
-    );
+    writeConfig({ geminiApiKey: "google-key" }, path);
     expect(anyProviderConfigured(path)).toBe(true);
   });
 
