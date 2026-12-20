@@ -353,6 +353,7 @@ import {
   uninstallSkills,
 } from "../../skills/index.js";
 import { createSoundPack, listSoundPacks, removeSoundPack } from "../../sound-packs/store.js";
+import { isProcessElevated } from "../../tools/shell/exec.js";
 import { BUILTIN_ALLOWLIST } from "../../tools/shell/parse.js";
 import { coveredRuleScopes } from "../../tools/shell/rule-scope.js";
 
@@ -2121,6 +2122,7 @@ export function modelEndpointFor(model: string, path?: string): ModelEndpointInf
  *  may never settle the desktop's busy flag. */
 function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
   const config = readConfig();
+  const hostElevated = isProcessElevated();
   const oauth = config.openaiOAuth;
   const opencodeOAuth = opencodeOAuthSession();
   const ep = loadEndpoint();
@@ -2160,7 +2162,8 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
       capabilityPrefill: seedRows.servers,
       pluginPrefill: seedRows.plugins,
       skillPrefill: seedRows.skills,
-      elevationEnabled: loadElevationEnabled(),
+      elevationEnabled: loadElevationEnabled() && hostElevated,
+      hostElevated,
       repetitionGuardEnabled:
         tab.runtime?.loop.repetitionGuardEnabled ?? loadRepetitionGuardEnabled(),
       adversarialReview: config.adversarialReview === true,
@@ -11870,8 +11873,11 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         }
         if (msg.elevationEnabled !== undefined) {
           // The shell tool reads this via a live getter, so no toolset rebuild
-          // is needed — persisting + re-emitting settings is enough.
-          saveElevationEnabled(msg.elevationEnabled);
+          // is needed — persisting + re-emitting settings is enough. Enabling is
+          // admin-only: a non-elevated host cannot grant itself the token.
+          if (msg.elevationEnabled === false || isProcessElevated()) {
+            saveElevationEnabled(msg.elevationEnabled);
+          }
           for (const openTab of tabs.values()) emitSettings(openTab);
         }
         if (msg.repetitionGuardEnabled !== undefined) {

@@ -398,8 +398,9 @@ export class JobRegistry {
       onOutput?: (text: string) => void;
       outputRecovery?: import("./output-recovery.js").OutputRecoveryLimits;
       preserveOutput?: boolean;
-      /** Optional alternate executor for elevated commands. */
-      run?: (signal: AbortSignal) => Promise<RunCommandResult>;
+      /** Optional alternate executor for elevated commands. It receives the
+       *  registry's output sink so live output reaches the job while it runs. */
+      run?: (signal: AbortSignal, onOutput: (text: string) => void) => Promise<RunCommandResult>;
       onJobsChanged?: () => void;
     },
   ): Promise<{ jobId: number; result: RunCommandResult }> {
@@ -426,9 +427,15 @@ export class JobRegistry {
     this.jobs.set(id, job);
     opts.onJobsChanged?.();
     const signal = mergeSignals(opts.signal, cancel.signal);
+    const pushOutput = (text: string) => {
+      job.output += text;
+      job.totalBytesWritten += text.length;
+      if (job.output.length > 1024 * 1024) job.output = job.output.slice(-1024 * 1024);
+      opts.onOutput?.(text);
+    };
     try {
       const result = opts.run
-        ? await opts.run(signal ?? cancel.signal)
+        ? await opts.run(signal ?? cancel.signal, pushOutput)
         : await runCommand(command, {
             cwd: opts.cwd,
             timeoutSec: opts.timeoutSec,
@@ -436,12 +443,7 @@ export class JobRegistry {
             signal,
             outputRecovery: opts.outputRecovery,
             preserveOutput: opts.preserveOutput,
-            onOutput: (text) => {
-              job.output += text;
-              job.totalBytesWritten += text.length;
-              if (job.output.length > 1024 * 1024) job.output = job.output.slice(-1024 * 1024);
-              opts.onOutput?.(text);
-            },
+            onOutput: pushOutput,
           });
       if (opts.run) {
         job.output = result.output;

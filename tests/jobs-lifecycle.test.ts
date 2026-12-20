@@ -105,6 +105,23 @@ describe("JobRegistry lifecycle", () => {
     expect(registry.read(999)).toBeNull();
   });
 
+  it("feeds a custom runner's output into the job and the caller", async () => {
+    const streamed: string[] = [];
+    const { jobId, result } = await registry.runForeground("custom", {
+      cwd,
+      timeoutSec: 5,
+      onOutput: (text) => streamed.push(text),
+      run: async (_signal, onOutput) => {
+        onOutput("first\n");
+        onOutput("second\n");
+        return { exitCode: 0, output: "first\nsecond\n", timedOut: false };
+      },
+    });
+    expect(streamed.join("")).toBe("first\nsecond\n");
+    expect(registry.read(jobId)?.output).toBe("first\nsecond\n");
+    expect(result.exitCode).toBe(0);
+  });
+
   it("shutdown() kills all running jobs", { timeout: 15000 }, async () => {
     await registry.start(`node -e "setTimeout(()=>{}, 10000)"`, { cwd, waitSec: 0.2 });
     await registry.start(`node -e "setTimeout(()=>{}, 10000)"`, { cwd, waitSec: 0.2 });

@@ -32,6 +32,7 @@ const settings: Settings = {
   recentWorkspaces: [],
   model: "deepseek-reasoner",
   version: "0.0.0",
+  hostElevated: true,
 };
 
 afterEach(cleanup);
@@ -2241,6 +2242,41 @@ describe("ContextPanel files", () => {
     expect(onSaveSettings).toHaveBeenCalledWith({ elevationEnabled: true });
     fireEvent.click(disableBtn);
     expect(onSaveSettings).toHaveBeenCalledWith({ elevationEnabled: false });
+  });
+
+  it("disables elevation unless Reasonix+ runs as administrator", () => {
+    const onSaveSettings = vi.fn();
+    render(
+      <ContextPanel
+        settings={{ ...settings, hostElevated: false }}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+        onSaveSettings={onSaveSettings}
+      />,
+    );
+    fireEvent.click(screen.getByText("Parameters"));
+
+    const enableBtn = screen.getByRole("button", {
+      name: "Enable elevation",
+    }) as HTMLButtonElement;
+    expect(enableBtn.disabled).toBe(true);
+    expect(
+      screen.getByText(
+        "This toggle can only be enabled when Reasonix+ is run as administrator.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(enableBtn);
+    expect(onSaveSettings).not.toHaveBeenCalledWith({ elevationEnabled: true });
   });
 
   it("renders the Repetition guard toggle below Elevation and updates the setting", () => {

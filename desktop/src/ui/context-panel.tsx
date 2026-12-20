@@ -1474,6 +1474,8 @@ function CtxToggleRow({
   onToggle,
   onAriaLabel,
   offAriaLabel,
+  onDisabled,
+  onDisabledTitle,
 }: {
   label: string;
   desc: ReactNode;
@@ -1483,6 +1485,9 @@ function CtxToggleRow({
   onToggle: (enabled: boolean) => void;
   onAriaLabel?: string;
   offAriaLabel?: string;
+  /** Disables the ON half; the OFF half still turns a setting off. */
+  onDisabled?: boolean;
+  onDisabledTitle?: string;
 }) {
   const labelled = onAriaLabel !== undefined;
   return (
@@ -1496,6 +1501,8 @@ function CtxToggleRow({
               aria-label={onAriaLabel}
               aria-pressed={labelled ? enabled : undefined}
               data-on={enabled}
+              disabled={onDisabled}
+              title={onDisabled ? onDisabledTitle : undefined}
               onClick={() => onToggle(true)}
             >
               {onLabel}
@@ -1655,9 +1662,11 @@ function CtxParameters({
       <CtxToggleRow
         label={t("contextPanel.elevation")}
         desc={
-          settings?.elevationEnabled === true
-            ? t("contextPanel.elevationEnabledDesc")
-            : t("contextPanel.elevationDisabledDesc")
+          settings?.hostElevated === true
+            ? settings.elevationEnabled === true
+              ? t("contextPanel.elevationEnabledDesc")
+              : t("contextPanel.elevationDisabledDesc")
+            : t("contextPanel.elevationRequiresAdmin")
         }
         onLabel={t("contextPanel.elevationEnabled")}
         offLabel={t("contextPanel.elevationDisabled")}
@@ -1665,6 +1674,8 @@ function CtxParameters({
         onToggle={(enabled) => onSaveSettings?.({ elevationEnabled: enabled })}
         onAriaLabel={t("contextPanel.enableElevation")}
         offAriaLabel={t("contextPanel.disableElevation")}
+        onDisabled={settings?.hostElevated !== true}
+        onDisabledTitle={t("contextPanel.elevationRequiresAdmin")}
       />
 
       <CtxToggleRow

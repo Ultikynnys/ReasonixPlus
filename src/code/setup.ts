@@ -83,6 +83,8 @@ export interface CodeToolsetOpts {
   /** Whether this SESSION was minted with `spawn_subagent`. The host reads it from the
    *  session's frozen meta; omitted means no spawn tool is registered. */
   subagentsEnabled?: boolean;
+  /** Override the elevated-token probe (tests only). Defaults to isProcessElevated. */
+  isElevated?: () => boolean;
   onPhase?: (phase: string) => void;
 }
 
@@ -121,6 +123,7 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
       extraDenied: () => (isNeverAskMode() ? rulePatterns("never-ask", "shell", root).deny : []),
       allowAll: () => isNeverAskMode(),
       elevationEnabled: () => loadElevationEnabled(),
+      isElevated: opts.isElevated,
       jobs,
       onJobsChanged: opts.onJobsChanged,
       onShellOutput: opts.onShellOutput,

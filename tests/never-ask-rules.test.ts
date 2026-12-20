@@ -468,7 +468,11 @@ describe("rule effects reach the shell tool", () => {
       root,
       cfgPath,
     );
-    toolset = await buildCodeToolset({ rootDir: root, configPath: cfgPath });
+    toolset = await buildCodeToolset({
+      rootDir: root,
+      configPath: cfgPath,
+      isElevated: () => true,
+    });
     const gate = new ScriptedGate(DENY);
     const out = await toolset.tools.dispatch(
       "run_command",

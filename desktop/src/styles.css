@@ -7662,6 +7662,10 @@ html:not([data-platform="macos"]) .popup-item .kb .shortcut kbd[data-key="mod"] 
   border-radius: 4px;
   color: var(--muted);
 }
+.seg-ctrl button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .seg-ctrl button[data-on="true"] {
   background: var(--card);
   color: var(--fg);

@@ -164,7 +164,7 @@ function shellPrompt(
   if (cwd) meta.cwd = cwd;
   if (timeoutSec !== undefined) meta.timeout = `${timeoutSec}s`;
   if (waitSec !== undefined) meta.wait = `${waitSec}s`;
-  if (elevated) meta.elevation = "UAC consent required";
+  if (elevated) meta.elevation = "admin rights required";
 
   return {
     id,
@@ -179,12 +179,12 @@ function shellPrompt(
     preview: command,
     meta: Object.keys(meta).length > 0 ? meta : undefined,
     // Elevated runs are a privilege change: no "always allow" actions, so every
-    // elevated command is re-confirmed and raises the OS UAC prompt afresh.
+    // elevated command is re-confirmed and elevates afresh.
     actions: elevated
       ? [
           {
             id: "run_once",
-            label: "Run elevated (UAC prompt)",
+            label: "Run elevated",
             kind: "allow_once",
           },
           denyAction(),

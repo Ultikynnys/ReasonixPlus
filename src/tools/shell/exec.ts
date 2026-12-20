@@ -1,4 +1,4 @@
-import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
+import { type ChildProcess, type SpawnOptions, execFileSync, spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
@@ -347,6 +347,41 @@ export function assembleResult(args: {
  *  is cancelled at the UAC prompt (ERROR_CANCELLED = 1223) or fails to launch. */
 export const ELEVATION_DECLINED_EXIT = 1223;
 
+/** Windows integrity levels that mean the process already holds an elevated token:
+ *  High (the user approved elevation) and System. Medium is an unelevated admin. */
+const ELEVATED_INTEGRITY_SIDS = ["S-1-16-12288", "S-1-16-16384"] as const;
+
+let elevatedHost: boolean | undefined;
+
+/** True when this process already runs with an elevated Windows token. Cached: a
+ *  process cannot change its integrity level after it starts. `groupsCsv` lets tests
+ *  supply `whoami /groups` output without spawning it. */
+export function isProcessElevated(
+  opts: { platform?: NodeJS.Platform; groupsCsv?: () => string } = {},
+): boolean {
+  if ((opts.platform ?? process.platform) !== "win32") return false;
+  if (opts.groupsCsv) return hasElevatedIntegrity(opts.groupsCsv());
+  if (elevatedHost === undefined) elevatedHost = detectElevatedHost();
+  return elevatedHost;
+}
+
+function hasElevatedIntegrity(groupsCsv: string): boolean {
+  return ELEVATED_INTEGRITY_SIDS.some((sid) => groupsCsv.includes(sid));
+}
+
+function detectElevatedHost(): boolean {
+  try {
+    const groupsCsv = execFileSync("whoami.exe", ["/groups", "/fo", "csv", "/nh"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    return hasElevatedIntegrity(groupsCsv);
+  } catch {
+    return false;
+  }
+}
+
 /** Non-elevated launcher that raises the UAC consent prompt. */
 export interface ElevatedInvocation {
   bin: string;
@@ -451,12 +486,14 @@ function spawnCollect(
   });
 }
 
-// Run `cmd` in an elevated context on Windows via UAC consent. Windows-only:
-// `Start-Process -Verb RunAs` raises the OS UAC dialog and cannot pipe to our
-// stdout, so the command is written to a generated temp `.cmd` wrapper that
-// redirects combined stdout+stderr to a temp file; the file is read back and fed
-// through the same truncation/recovery pipeline. A dismissed UAC prompt is
-// surfaced as `elevationDeclined` rather than a silent empty result.
+// Run `cmd` in an elevated context on Windows. When the host already holds the
+// elevated token the command runs on the normal piped path (streaming, real exit
+// codes, no temp files). Otherwise `Start-Process -Verb RunAs` raises the OS UAC
+// dialog and cannot pipe to our stdout, so the command is written to a generated
+// temp `.cmd` wrapper that redirects combined stdout+stderr to a temp file; the
+// file is read back and fed through the same truncation/recovery pipeline. A
+// dismissed UAC prompt is surfaced as `elevationDeclined` rather than a silent
+// empty result.
 export async function runCommandElevated(
   cmd: string,
   opts: {
@@ -467,6 +504,11 @@ export async function runCommandElevated(
     outputRecovery?: import("../output-recovery.js").OutputRecoveryLimits;
     preserveOutput?: boolean;
     platform?: NodeJS.Platform;
+    /** Called with incremental combined output while the command runs. Only the
+     *  already-elevated path streams; the UAC launcher reads output from a file. */
+    onOutput?: (text: string) => void;
+    /** Test seam: overrides the elevated-token probe. */
+    isElevated?: () => boolean;
   },
 ): Promise<ElevatedCommandResult> {
   const platform = opts.platform ?? process.platform;
@@ -476,6 +518,21 @@ export async function runCommandElevated(
   const timeoutSec = opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
   const maxChars = opts.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const startedAt = Date.now();
+
+  // A host that already holds the elevated token gains nothing from a RunAs
+  // round-trip: the launcher would add a temp-file hop and a second consent check
+  // for a privilege the process already has.
+  if (opts.isElevated ? opts.isElevated() : isProcessElevated({ platform })) {
+    return await runCommand(cmd, {
+      cwd: opts.cwd,
+      timeoutSec,
+      maxOutputChars: maxChars,
+      signal: opts.signal,
+      onOutput: opts.onOutput,
+      outputRecovery: opts.outputRecovery,
+      preserveOutput: opts.preserveOutput,
+    });
+  }
 
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const wrapperPath = pathMod.join(os.tmpdir(), `rsx-elev-${token}.cmd`);

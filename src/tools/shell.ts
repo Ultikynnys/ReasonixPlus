@@ -19,6 +19,7 @@ import {
   DEFAULT_MAX_OUTPUT_CHARS,
   DEFAULT_TIMEOUT_SEC,
   type RunCommandResult,
+  isProcessElevated,
   runCommandElevated,
 } from "./shell/exec.js";
 import {
@@ -139,6 +140,8 @@ export interface ShellToolsOptions {
   elevationEnabled?: boolean | (() => boolean);
   /** Override the detected platform (tests only). Defaults to process.platform. */
   platform?: NodeJS.Platform;
+  /** Override the elevated-token probe (tests only). Defaults to isProcessElevated. */
+  isElevated?: () => boolean;
   jobs?: JobRegistry;
   /** Fired after `run_background` / `stop_job` mutate the registry — used by the desktop popover for near-real-time updates without polling. */
   onJobsChanged?: () => void;
@@ -232,6 +235,8 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
     typeof opts.elevationEnabled === "function"
       ? opts.elevationEnabled
       : () => opts.elevationEnabled === true;
+  // Elevation only reuses a token the host already holds; it never grants one.
+  const hostElevated: () => boolean = opts.isElevated ?? (() => isProcessElevated());
 
   registry.register({
     name: "run_command",
@@ -266,7 +271,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         elevate: {
           type: "boolean",
           description:
-            "Windows only. Run the command elevated via the OS UAC consent prompt (a real UAC dialog appears; the user must approve). Use only when the task genuinely needs admin rights (e.g. reading NVMe SMART / storage reliability counters). Requires elevation to be enabled in Settings → Tools. Elevated runs are always re-confirmed and can never be allowlisted.",
+            "Windows only. Run the command with administrator rights. Requires Reasonix+ to be running as an administrator and elevation to be enabled in Settings → Tools. Elevated runs are always re-confirmed and can never be allowlisted.",
         },
         persistent: {
           type: "boolean",
@@ -292,11 +297,20 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
       if (elevate && platform !== "win32") {
         throw new Error("run_command: elevate=true is only supported on Windows (UAC).");
       }
+      if (elevate && !hostElevated()) {
+        throw new Error(
+          "run_command: elevate=true requires Reasonix+ to run as administrator. Restart it elevated, then try again.",
+        );
+      }
       if (elevate && !isElevationEnabled()) {
         throw new Error(
           "run_command: elevate=true is disabled. Enable it in Settings → Tools (Elevation) before requesting an elevated command.",
         );
       }
+      const onOutput =
+        opts.onShellOutput !== undefined
+          ? (text: string) => opts.onShellOutput!({ callId: ctx?.callId, turn: ctx?.turn, text })
+          : undefined;
       await confirmShellCommand(cmd, {
         ctx,
         // Elevated runs are a privilege change: ALWAYS confirm, never allowlisted.
@@ -339,20 +353,23 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
           signal: mergeSignals(ctx?.signal, ctx?.cancelSignal),
           outputRecovery: opts.outputRecovery,
           onJobsChanged: opts.onJobsChanged,
-          run: (signal) =>
+          onOutput,
+          run: (signal, sink) =>
             runCommandElevated(cmd, {
               cwd: rootDir,
               timeoutSec: effectiveTimeout,
               maxOutputChars,
               signal,
               outputRecovery: opts.outputRecovery,
+              onOutput: sink,
+              isElevated: opts.isElevated,
             }),
         });
         const stopReason = shellStopReason(ctx, elevatedResult);
         if (stopReason !== null) {
           return forceStoppedResult(elevatedResult, stopReason);
         }
-        return `[elevated · Windows UAC]\n${formatCommandResult(cmd, elevatedResult)}`;
+        return `[elevated]\n${formatCommandResult(cmd, elevatedResult)}`;
       }
 
       const argv = tokenizeCommand(cmd);
@@ -365,10 +382,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         outputRecovery: opts.outputRecovery,
         preserveOutput,
         onJobsChanged: opts.onJobsChanged,
-        onOutput:
-          opts.onShellOutput !== undefined
-            ? (text) => opts.onShellOutput!({ callId: ctx?.callId, turn: ctx?.turn, text })
-            : undefined,
+        onOutput,
       });
       const filtered = applyOutputFilter(argv, rawResult, opts.outputFiltering !== false);
       const result = exposeRecoveryWhenNeeded(filtered.result, filtered.filter);

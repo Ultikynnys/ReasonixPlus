@@ -1389,6 +1389,9 @@ export interface SettingsEvent {
   subagents?: boolean;
   /** Whether `run_command` may run commands elevated via Windows UAC. Defaults to false. */
   elevationEnabled?: boolean;
+  /** Whether the daemon process already holds an elevated Windows token. Elevation can
+   *  only be enabled while this is true; the UI disables the toggle otherwise. */
+  hostElevated?: boolean;
   /** Whether the stream repetition / "stuck re-thinking" guard may abort a
    *  degenerating stream. Defaults to false (opt-in). */
   repetitionGuardEnabled?: boolean;

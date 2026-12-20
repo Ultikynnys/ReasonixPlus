@@ -12,7 +12,7 @@ import {
   registerShellTools,
   runCommandElevated,
 } from "../src/tools/shell.js";
-import { assembleResult } from "../src/tools/shell/exec.js";
+import { assembleResult, isProcessElevated } from "../src/tools/shell/exec.js";
 
 /** Records the gate call and denies — denial keeps the elevated spawn from running. */
 class SpyGate extends PauseGate {
@@ -21,6 +21,12 @@ class SpyGate extends PauseGate {
     this.lastCall = opts;
     return Promise.resolve({ type: "deny" } as ConfirmationChoice);
   }) as PauseGate["ask"];
+}
+
+/** Approves the run once, so an elevated dispatch reaches the executor. */
+class AllowGate extends PauseGate {
+  override ask = (() =>
+    Promise.resolve({ type: "run_once" } as ConfirmationChoice)) as PauseGate["ask"];
 }
 
 describe("buildElevatedInvocation", () => {
@@ -45,6 +51,42 @@ describe("runCommandElevated", () => {
     await expect(
       runCommandElevated("echo hi", { cwd: process.cwd(), platform: "linux" }),
     ).rejects.toThrow(/only supported on Windows/);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "runs on the normal path when the host is already elevated",
+    async () => {
+      const streamed: string[] = [];
+      const result = await runCommandElevated("echo elevated-host", {
+        cwd: process.cwd(),
+        platform: "win32",
+        isElevated: () => true,
+        onOutput: (text) => streamed.push(text),
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toContain("elevated-host");
+      expect(result.elevationDeclined).toBeUndefined();
+      expect(streamed.join("")).toContain("elevated-host");
+    },
+    20_000,
+  );
+});
+
+describe("isProcessElevated", () => {
+  it("is false off Windows", () => {
+    expect(isProcessElevated({ platform: "linux", groupsCsv: () => "S-1-16-12288" })).toBe(false);
+  });
+
+  it("treats high and system integrity as an elevated host", () => {
+    const high = '"Mandatory Label\\High Mandatory Level","S-1-16-12288"';
+    const system = '"Mandatory Label\\System Mandatory Level","S-1-16-16384"';
+    expect(isProcessElevated({ platform: "win32", groupsCsv: () => high })).toBe(true);
+    expect(isProcessElevated({ platform: "win32", groupsCsv: () => system })).toBe(true);
+  });
+
+  it("keeps medium integrity (an unelevated admin) on the consent path", () => {
+    const medium = '"Mandatory Label\\Medium Mandatory Level","S-1-16-8192"';
+    expect(isProcessElevated({ platform: "win32", groupsCsv: () => medium })).toBe(false);
   });
 });
 
@@ -119,7 +161,12 @@ describe("run_command elevate dispatch", () => {
 
   it("rejects elevate=true when elevation is disabled, even on Windows", async () => {
     const registry = new ToolRegistry();
-    registerShellTools(registry, { rootDir: tmp, platform: "win32", elevationEnabled: false });
+    registerShellTools(registry, {
+      rootDir: tmp,
+      platform: "win32",
+      elevationEnabled: false,
+      isElevated: () => true,
+    });
     const out = await registry.dispatch(
       "run_command",
       JSON.stringify({ command: "echo hi", elevate: true }),
@@ -127,9 +174,53 @@ describe("run_command elevate dispatch", () => {
     expect(out).toMatch(/elevate=true is disabled/);
   });
 
+  it("refuses elevate=true when the host is not elevated", async () => {
+    const registry = new ToolRegistry();
+    registerShellTools(registry, {
+      rootDir: tmp,
+      platform: "win32",
+      elevationEnabled: true,
+      isElevated: () => false,
+    });
+    const out = await registry.dispatch(
+      "run_command",
+      JSON.stringify({ command: "echo hi", elevate: true }),
+    );
+    expect(out).toMatch(/run as administrator/);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "streams an elevated dispatch when the host already holds the token",
+    async () => {
+      const registry = new ToolRegistry();
+      const live: string[] = [];
+      registerShellTools(registry, {
+        rootDir: tmp,
+        platform: "win32",
+        elevationEnabled: true,
+        isElevated: () => true,
+        onShellOutput: (ev) => live.push(ev.text),
+      });
+      const out = await registry.dispatch(
+        "run_command",
+        JSON.stringify({ command: "echo elevated-live", elevate: true }),
+        { confirmationGate: new AllowGate() },
+      );
+      expect(out).toMatch(/^\[elevated\]/);
+      expect(out).toContain("elevated-live");
+      expect(live.join("")).toContain("elevated-live");
+    },
+    20_000,
+  );
+
   it("always routes an elevated command through the gate, even when allowlisted", async () => {
     const registry = new ToolRegistry();
-    registerShellTools(registry, { rootDir: tmp, platform: "win32", elevationEnabled: true });
+    registerShellTools(registry, {
+      rootDir: tmp,
+      platform: "win32",
+      elevationEnabled: true,
+      isElevated: () => true,
+    });
     const spy = new SpyGate();
     // `git status` IS allowlisted — elevation must override that and force the gate.
     const out = await registry.dispatch(
@@ -163,9 +254,10 @@ describe("elevated approval prompt", () => {
     });
     expect(prompt.tone).toBe("error");
     expect(prompt.title).toContain("ELEVATED");
-    expect(prompt.meta?.elevation).toBe("UAC consent required");
+    expect(prompt.meta?.elevation).toBe("admin rights required");
     expect(prompt.actions.some((a) => a.kind === "allow_always")).toBe(false);
     expect(prompt.actions.map((a) => a.id)).toContain("run_once");
+    expect(prompt.actions.find((a) => a.id === "run_once")?.label).toBe("Run elevated");
     // No prefix means "always allow" can never be reconstructed downstream.
     expect(prompt.data?.prefix).toBeUndefined();
     expect(resolveApprovalPrompt(prompt, "run_once")).toEqual({ type: "run_once" });
