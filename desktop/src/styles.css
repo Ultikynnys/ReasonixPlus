@@ -24,6 +24,8 @@
   --fs-22: 1.5714rem; /* 22px */
   --fs-27: 1.9286rem; /* 27px */
   --fs-30: 2.1429rem; /* 30px */
+  /* Cap for inline previews in a card: tool images and presented files. */
+  --preview-max-height: 360px;
 }
 
 *,
@@ -2377,7 +2379,6 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--card);
-  --preview-max-height: 360px;
 }
 .presented-file-audio {
   grid-column: 1 / -1;
@@ -4028,6 +4029,16 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   border-radius: 6px;
   object-fit: cover;
   object-position: top;
+  background: var(--bg-soft, transparent);
+}
+/* The image a see_image call loaded, at a readable size and click-to-zoom. */
+.tool-image {
+  display: block;
+  max-width: 100%;
+  max-height: var(--preview-max-height);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  object-fit: contain;
   background: var(--bg-soft, transparent);
 }
 .tool-preview-meta {

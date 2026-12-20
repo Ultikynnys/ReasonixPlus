@@ -7,13 +7,23 @@ import {
 } from "@reasonix/core-utils";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { type CSSProperties, type ReactNode, memo, useContext, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Markdown, WorkspaceContext, resolveAgainstWorkspace, revealInExplorer } from "../Markdown";
 import { t, useLang } from "../i18n";
 import { I } from "../icons";
 import { CardHead } from "./card-head";
 import { FileMenu } from "./file-menu";
 import { formatDuration, tokenLabel } from "./format";
+import { ZoomableImage } from "./image-preview";
 import { useJumpOpen } from "./jump-expand";
 import { RowScroll, liveFollowKey } from "./row-scroll";
 import { Shortcut } from "./shortcut";
@@ -53,10 +63,14 @@ type ToolFileRef = {
   extra?: number;
 };
 
+/** The prefix see_image uses to mean "the value is the image itself"; such an
+ *  argument is not a workspace file. */
+const IMAGE_DATA_URL_PREFIX = "data:image/";
+
 /** Which file a call touches — `path`, the first `multi_edit` edit, or a `move_file`
  *  / `copy_file` source. One rule behind both the ↗ button and the run row's text. */
 function toolFileRefOf(rec: Record<string, unknown>): ToolFileRef | null {
-  if (typeof rec.path === "string") {
+  if (typeof rec.path === "string" && !rec.path.startsWith(IMAGE_DATA_URL_PREFIX)) {
     let line: number | undefined;
     // read_file supports `range` like "50-100" — open at the first line.
     if (typeof rec.range === "string") {
@@ -157,6 +171,7 @@ export function Card({
   headRight,
   copyText,
   anchor,
+  reveal = false,
 }: {
   tone?: Tone;
   icon: ReactNode;
@@ -174,8 +189,18 @@ export function Card({
   /** Stable jump target for the Events tab (`call:<id>` / `notice:<id>`), so a
    *  recorded event lands on THIS card instead of its turn's prompt bubble. */
   anchor?: string;
+  /** Open once this turns true. A tool card mounts before its args stream in, so
+   *  content that only exists once they arrive (an image path) asks for the body
+   *  here. A later manual collapse still wins. */
+  reveal?: boolean;
 }) {
   const { open, toggle } = useJumpOpen(anchor, defaultOpen);
+  const revealed = useRef(false);
+  useEffect(() => {
+    if (!reveal || revealed.current) return;
+    revealed.current = true;
+    if (!open) toggle();
+  }, [reveal, open, toggle]);
   return (
     <div className="card-wrap" data-anchor={anchor}>
       <div className={compact ? "card is-compact" : "card"} data-tone={tone} data-open={open}>
@@ -699,9 +724,30 @@ export function ToolCard({
   waiting?: boolean;
 }) {
   useLang();
+  const ws = useContext(WorkspaceContext);
   const fileRef = useMemo(() => extractToolFileRef(args), [args]);
   const formattedArgs = useMemo(() => (args ? formatArgs(args) : ""), [args]);
   const previewPage = useMemo(() => toolPagePreview(result), [result]);
+  // see_image loads the picture it was given; show the same source here rather
+  // than the flattened text result, which carries only the label.
+  const image = useMemo(() => {
+    if (name !== "see_image") return null;
+    const parsed = parseToolArgs(args);
+    if (parsed.kind !== "object") return null;
+    const raw = parsed.rec.path;
+    if (typeof raw !== "string") return null;
+    const ref = raw.trim();
+    if (!ref) return null;
+    const isData = ref.startsWith(IMAGE_DATA_URL_PREFIX);
+    return {
+      ref,
+      isData,
+      src: isData ? ref : convertFileSrc(resolveAgainstWorkspace(ref, ws.dir)),
+    };
+  }, [name, args, ws.dir]);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const imageSrc = image && failedImage !== image.src ? image.src : null;
+  const imageAlt = image ? (image.isData ? "see_image" : image.ref) : "";
   const running = result === undefined;
   const tone: Tone = running
     ? waiting
@@ -724,7 +770,8 @@ export function ToolCard({
       icon={<I.wrench size={12} />}
       kind="tool"
       name={name}
-      defaultOpen={false}
+      defaultOpen={imageSrc !== null}
+      reveal={imageSrc !== null}
       compact
       meta={
         <>
@@ -748,6 +795,17 @@ export function ToolCard({
       headRight={fileRef ? <OpenFileButton path={fileRef.path} label={fileRef.path} /> : undefined}
       copyText={[formattedArgs, result].filter(Boolean).join("\n\n")}
     >
+      {imageSrc ? (
+        <div className="card-preview">
+          <ZoomableImage
+            src={imageSrc}
+            alt={imageAlt}
+            className="tool-image"
+            loading="lazy"
+            onError={() => setFailedImage(imageSrc)}
+          />
+        </div>
+      ) : null}
       {previewPage ? (
         <div className="card-preview">
           <ToolPagePreview path={previewPage.path} host={previewPage.host} name={name} />

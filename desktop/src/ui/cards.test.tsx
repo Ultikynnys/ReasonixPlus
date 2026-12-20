@@ -527,6 +527,89 @@ describe("ToolCard — expanded body formatting", () => {
   });
 });
 
+describe("ToolCard — see_image preview", () => {
+  const shot = "shots/screen.png";
+
+  const imageOf = (container: HTMLElement) =>
+    container.querySelector("img.tool-image") as HTMLImageElement | null;
+
+  it("renders the loaded image and opens the card", () => {
+    const { container } = render(
+      wrap(
+        <ToolCard
+          name="see_image"
+          args={JSON.stringify({ path: shot })}
+          result="Image loaded at shots/screen.png"
+          ok
+        />,
+      ),
+    );
+
+    expect(imageOf(container)?.getAttribute("src")).toBe(
+      `asset://localhost/${encodeURIComponent("/repo/shots/screen.png")}`,
+    );
+    expect(imageOf(container)?.getAttribute("loading")).toBe("lazy");
+    expect(screen.getByRole("button", { name: /view image/i })).toBeTruthy();
+    // The card opened for the image, so the trigger is visible without a click.
+    expect(container.querySelector(".card")?.getAttribute("data-open")).toBe("true");
+  });
+
+  it("renders a data URL as-is", () => {
+    const src = "data:image/png;base64,AAAA";
+    const { container } = render(
+      wrap(
+        <ToolCard name="see_image" args={JSON.stringify({ path: src })} result="Image loaded" ok />,
+      ),
+    );
+
+    expect(imageOf(container)?.getAttribute("src")).toBe(src);
+    // A data URL is not a file: the header must not offer to reveal it.
+    expect(container.querySelector(".head-action")).toBeNull();
+  });
+
+  it("opens when the path arrives after the card mounted", () => {
+    const view = render(wrap(<ToolCard name="see_image" args="" result={undefined} />));
+    expect(imageOf(view.container)).toBeNull();
+
+    view.rerender(
+      wrap(<ToolCard name="see_image" args={JSON.stringify({ path: shot })} result={undefined} />),
+    );
+
+    expect(imageOf(view.container)).not.toBeNull();
+    expect(view.container.querySelector(".card")?.getAttribute("data-open")).toBe("true");
+  });
+
+  it("collapses from the header after showing the image", () => {
+    const { container } = render(
+      wrap(<ToolCard name="see_image" args={JSON.stringify({ path: shot })} result="ok" ok />),
+    );
+    expect(imageOf(container)).not.toBeNull();
+
+    fireEvent.click(container.querySelector(".card-head")!);
+
+    expect(imageOf(container)).toBeNull();
+  });
+
+  it("drops a preview that fails to load", () => {
+    const { container } = render(
+      wrap(<ToolCard name="see_image" args={JSON.stringify({ path: shot })} result="ok" ok />),
+    );
+
+    fireEvent.error(imageOf(container)!);
+
+    expect(imageOf(container)).toBeNull();
+  });
+
+  it("does not preview another tool that happens to carry a path", () => {
+    const { container } = render(
+      wrap(<ToolCard name="read_file" args={JSON.stringify({ path: shot })} result="binary" ok />),
+    );
+    fireEvent.click(screen.getByText("read_file"));
+
+    expect(imageOf(container)).toBeNull();
+  });
+});
+
 describe("SubagentCard — model visibility", () => {
   const run = {
     runId: "run-1",
