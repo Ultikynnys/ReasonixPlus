@@ -1,0 +1,101 @@
+{
+  "id": "abliterator",
+  "providerId": "abliterator",
+  "label": "Abliterator",
+  "shortLabel": "ABL",
+  "order": 13,
+  "setupGate": ["apiKey"],
+  "routing": {
+    "staticCatalog": true,
+    "discoveredCatalog": true,
+    "checkedLast": false,
+    "foreignCatalog": true,
+    "modelScheme": null
+  },
+  "groupLabelKey": "composer.modelAbliteratorGroup",
+  "precedence": 11,
+  "defaultModel": "deepseek-v4.1-flash-abliterated",
+  "knownCatalog": true,
+  "models": [
+    "kimi-k3.1-pro-abliterated",
+    "deepseek-v4.1-flash-abliterated"
+  ],
+  "goModels": [],
+  "speechModels": [],
+  "vision": {
+    "patterns": ["-abliterated$"]
+  },
+  "modelFilter": null,
+  "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+  "endpoint": {
+    "strategy": "standard",
+    "default": "https://abliterator.ai/v1",
+    "tiers": {}
+  },
+  "settings": [
+    {
+      "key": "apiKey",
+      "kind": "secret",
+      "env": ["ABLITERATOR_API_KEY"],
+      "configKey": null,
+      "label": "Abliterator API key",
+      "signupUrl": "https://abliterator.ai/keys"
+    },
+    {
+      "key": "baseUrl",
+      "kind": "url",
+      "env": ["ABLITERATOR_BASE_URL"],
+      "configKey": null,
+      "label": "Abliterator base URL",
+      "hint": "OpenAI-compatible endpoint override for every Abliterator model. Defaults to https://abliterator.ai/v1."
+    }
+  ],
+  "credentials": {
+    "publicKey": null,
+    "oauthConfig": null
+  },
+  "usable": { "apiKey": true, "keylessLocal": false, "always": false },
+  "discovery": {
+    "strategy": "models-endpoint",
+    "listField": "data",
+    "idField": "id",
+    "excludeSpeech": false,
+    "visionField": "architecture.input_modalities"
+  },
+  "billing": {
+    "kind": "usd",
+    "schedule": null,
+    "prices": {
+      "multipliers": { "input": 10, "cachedInput": 200, "output": 1 },
+      "divisor": 5,
+      "models": {
+        "kimi-k3.1-pro-abliterated": { "input": 4, "cachedInput": 0.4, "output": 15 },
+        "deepseek-v4.1-flash-abliterated": { "input": 0.12, "cachedInput": 0.019, "output": 0.45 }
+      }
+    },
+    "balance": {
+      "url": "https://abliterator.ai/api/v1/key",
+      "shape": "abliterator-key"
+    }
+  },
+  "cost": { "tier": "standard" },
+  "strings": {
+    "notConfigured": "Not configured yet: add an Abliterator API key in Settings > Models to use Abliterator models.",
+    "noCredential": "No Abliterator credential for {model}: add an Abliterator key in Settings > Models.",
+    "apiKey": "Abliterator - {baseUrl} - API key",
+    "apiNone": "Abliterator - {baseUrl} - no key: add an Abliterator key in Settings",
+    "creditTitle": "Credit remaining ${credit}",
+    "costTitle": "{model}: {multiplier}x, charging input, cached input and output by the declared multipliers and divisor"
+  },
+  "errors": {
+    "i18nPrefix": "custom",
+    "brands": ["Abliterator"],
+    "hosts": ["abliterator.ai"],
+    "serverReport": "standard"
+  },
+  "client": {
+    "auth": "api-key",
+    "transport": null,
+    "allowMissingKey": false
+  }
+}

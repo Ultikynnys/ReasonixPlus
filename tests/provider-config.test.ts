@@ -21,29 +21,7 @@ import { CATALOG_PROVIDER_IDS, isCatalogProvider } from "../src/provider-models.
 
 /** Every environment variable a provider's credentials can come from. */
 const PROVIDER_ENV_KEYS = [
-  "DEEPSEEK_API_KEY",
-  "DEEPSEEK_BASE_URL",
-  "DEEPSEEK_API_BASE_URL",
-  "OPENAI_API_KEY",
-  "OPENAI_BASE_URL",
-  "GEMINI_API_KEY",
-  "GEMINI_API_BASE_URL",
-  "ZAI_API_KEY",
-  "ZAI_BASE_URL",
-  "MIMO_API_KEY",
-  "MIMO_BASE_URL",
-  "OPENCODE_API_KEY",
-  "OPENCODE_BASE_URL",
-  "OLLAMA_API_KEY",
-  "OLLAMA_BASE_URL",
-  "EXPERIENTIAL_API_KEY",
-  "EXPLABS_API_KEY",
-  "EXPERIENTIAL_BASE_URL",
-  "SYNTHETIC_API_KEY",
-  "SYNTHETIC_BASE_URL",
-  "SYN_API_KEY",
-  "OPENROUTER_API_KEY",
-  "OPENROUTER_BASE_URL",
+  ...new Set(PROVIDER_SPECS.flatMap((spec) => spec.settings.flatMap((setting) => setting.env))),
 ];
 
 describe("provider configuration", () => {

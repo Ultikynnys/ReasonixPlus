@@ -177,8 +177,16 @@ describe("providers.json", () => {
       shape: "credits-usage",
     });
     expect(requireProviderSpec("synthetic").billing.balance).toBeNull();
+    expect(requireProviderSpec("abliterator").billing.balance).toEqual({
+      url: "https://abliterator.ai/api/v1/key",
+      shape: "abliterator-key",
+    });
     const declared = PROVIDER_SPECS.filter((spec) => spec.billing.balance !== null);
-    expect(declared.map((spec) => spec.id).sort()).toEqual(["deepseek", "experiential"]);
+    expect(declared.map((spec) => spec.id).sort()).toEqual([
+      "abliterator",
+      "deepseek",
+      "experiential",
+    ]);
   });
 
   it("declares where every probing provider publishes usage", () => {

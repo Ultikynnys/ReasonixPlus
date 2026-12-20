@@ -1113,12 +1113,76 @@ describe("client-models", () => {
       ).toEqual({ is_available: false, balance_infos: [{ currency: "USD", total_balance: "0" }] });
     });
 
+    it("reads Abliterator's key reply as one credit wallet", async () => {
+      const urls: string[] = [];
+      const client = balanceClient(
+        [
+          {
+            data: {
+              balance: 5,
+              pass_credit: 12.5,
+              credit_remaining: 17.5,
+              plan: "developer",
+              pass_only: false,
+            },
+          },
+        ],
+        urls,
+      );
+      expect(
+        await client.getBalance({
+          url: "https://abliterator.ai/api/v1/key",
+          shape: "abliterator-key",
+        }),
+      ).toEqual({
+        is_available: true,
+        balance_infos: [
+          {
+            currency: "USD",
+            total_balance: "17.5",
+            granted_balance: "12.5",
+            topped_up_balance: "5",
+          },
+        ],
+      });
+      expect(urls[0]).toBe("https://abliterator.ai/api/v1/key");
+    });
+
+    it("sums Abliterator's plan and prepaid pools when credit_remaining is absent", async () => {
+      const client = balanceClient([{ data: { balance: 5.1, pass_credit: 12.2 } }], []);
+      expect(
+        await client.getBalance({
+          url: "https://abliterator.ai/api/v1/key",
+          shape: "abliterator-key",
+        }),
+      ).toEqual({
+        is_available: true,
+        balance_infos: [
+          {
+            currency: "USD",
+            total_balance: "17.3",
+            granted_balance: "12.2",
+            topped_up_balance: "5.1",
+          },
+        ],
+      });
+    });
+
     it("returns null for a reply that does not match the declared shape", async () => {
       const urls: string[] = [];
       const malformed = balanceClient([{ is_available: true, balance_infos: [] }], urls);
       expect(await malformed.getBalance({ url: "/x", shape: "credits-usage" })).toBeNull();
       const missing = balanceClient([{ data: {} }], urls);
       expect(await missing.getBalance({ url: "/x", shape: "credits-usage" })).toBeNull();
+      const malformedKey = balanceClient([{ data: {} }], urls);
+      expect(await malformedKey.getBalance({ url: "/x", shape: "abliterator-key" })).toBeNull();
+      for (const payload of [{ data: [] }, { data: null }, { data: "nope" }, {}]) {
+        const bad = balanceClient([payload], urls);
+        expect(
+          await bad.getBalance({ url: "/x", shape: "abliterator-key" }),
+          JSON.stringify(payload),
+        ).toBeNull();
+      }
     });
   });
 });

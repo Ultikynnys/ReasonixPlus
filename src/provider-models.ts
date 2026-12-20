@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import { type ProviderSpec, providerSpec, providerSpecsInOrder } from "@reasonix/core-utils";
+import {
+  type ProviderID,
+  type ProviderSpec,
+  providerSpec,
+  providerSpecsInOrder,
+} from "@reasonix/core-utils";
 import { credentialFingerprint } from "@reasonix/core-utils/fingerprint";
 import { readJsonFileSilently, writeJsonFileSilently } from "./core/json-file.js";
 import { modelWindowsPath, recordModelWindow } from "./model-windows.js";
@@ -11,15 +16,7 @@ function keylessDiscovery(spec: ProviderSpec | undefined): boolean {
   return Boolean(spec && (spec.usable.keylessLocal || spec.usable.baseUrl));
 }
 
-export type CatalogProvider =
-  | "local"
-  | "deepseek"
-  | "openai"
-  | "zai"
-  | "mimo"
-  | "experiential"
-  | "synthetic"
-  | "openrouter";
+export type CatalogProvider = ProviderID;
 
 /** Providers that publish a discovery catalog, read from their declared
  *  `discovery.strategy` so a new provider needs no second list. */

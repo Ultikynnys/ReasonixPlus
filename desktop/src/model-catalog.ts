@@ -12,31 +12,26 @@ import {
 
 import type { TKey } from "./i18n";
 
-export type ModelCatalogGroupKey =
-  | "local"
-  | "deepseek"
-  | "openai"
-  | "zai"
-  | "mimo"
-  | "opencode"
-  | "experiential"
-  | "synthetic"
-  | "openrouter"
-  | "gemini-api"
-  // Ollama owns a settings card without being a picker group: its models come
-  // from the runtime probe, so the picker never lists them.
-  | "ollama";
+const GROUP_KEYS = [
+  "local",
+  "deepseek",
+  "openai",
+  "zai",
+  "mimo",
+  "opencode",
+  "experiential",
+  "synthetic",
+  "openrouter",
+  "gemini-api",
+  "abliterator",
+] as const;
+
+// Ollama owns a settings card without being a picker group: its models come
+// from the runtime probe, so the picker never lists them.
+export type ModelCatalogGroupKey = (typeof GROUP_KEYS)[number] | "ollama";
 
 /** Catalog keys the daemon publishes live discovery snapshots under. */
-export type ProviderCatalogKey =
-  | "local"
-  | "deepseek"
-  | "openai"
-  | "zai"
-  | "mimo"
-  | "experiential"
-  | "synthetic"
-  | "openrouter";
+export type ProviderCatalogKey = ProviderID;
 
 export interface ProviderCatalogView {
   models: readonly string[];
@@ -67,18 +62,7 @@ export interface ModelCatalogView {
 }
 
 /** Desktop picker groups — the UI contract every `pickerGroup` must name. */
-const GROUP_KEYS: ReadonlySet<string> = new Set<ModelCatalogGroupKey>([
-  "local",
-  "deepseek",
-  "openai",
-  "zai",
-  "mimo",
-  "opencode",
-  "experiential",
-  "synthetic",
-  "openrouter",
-  "gemini-api",
-]);
+const GROUP_KEYS_SET: ReadonlySet<string> = new Set(GROUP_KEYS);
 
 interface CatalogGroupEntry {
   key: ModelCatalogGroupKey;
@@ -88,7 +72,7 @@ interface CatalogGroupEntry {
 /** The composer's group key for a provider: its declared `pickerGroup`, else its id. */
 function groupKeyFor(spec: ProviderSpec): ModelCatalogGroupKey {
   const key = spec.pickerGroup ?? spec.id;
-  if (!GROUP_KEYS.has(key)) {
+  if (!GROUP_KEYS_SET.has(key)) {
     throw new Error(`provider "${spec.id}": pickerGroup "${key}" has no desktop group`);
   }
   return key as ModelCatalogGroupKey;

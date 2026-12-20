@@ -2623,6 +2623,8 @@ function PageModels({
 
       {providerCard("gemini-api")}
 
+      {providerCard("abliterator")}
+
       <DeclaredProviderCard
         group="opencode"
         defaultOpen={false}

@@ -652,9 +652,8 @@ export interface UserBalance {
   balance_infos: BalanceInfo[];
 }
 
-/** Reads a provider's balance reply in the shape it declares. A `credits-usage`
- *  ledger carries what was granted and what was spent, so its balance is the
- *  difference — reported as one USD wallet so every caller sees one model. */
+/** Reads a declared balance reply. `credits-usage` is granted minus spent;
+ *  `abliterator-key` is the key's spendable credit. Both become one USD wallet. */
 export function normalizeBalance(
   payload: unknown,
   shape: ProviderBalanceShape,
@@ -666,13 +665,43 @@ export function normalizeBalance(
     return body as unknown as UserBalance;
   }
   const data = body.data as Record<string, unknown> | undefined;
-  const granted = Number(data?.total_credits);
-  const spent = Number(data?.total_usage ?? 0);
-  if (!Number.isFinite(granted) || !Number.isFinite(spent)) return null;
-  const total = granted - spent;
+  if (shape === "abliterator-key") {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const remaining = balanceAmount(data.credit_remaining);
+    const balance = balanceAmount(data.balance);
+    const passCredit = balanceAmount(data.pass_credit);
+    if (remaining === undefined && balance === undefined && passCredit === undefined) return null;
+    const pooled = Math.round(((balance ?? 0) + (passCredit ?? 0)) * 100) / 100;
+    return usdWallet(remaining ?? pooled, { granted: passCredit, toppedUp: balance });
+  }
+  const granted = balanceAmount(data?.total_credits);
+  const spent = balanceAmount(data?.total_usage) ?? 0;
+  if (granted === undefined) return null;
+  return usdWallet(granted - spent);
+}
+
+function balanceAmount(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return undefined;
+}
+
+function usdWallet(
+  total: number,
+  pools: { granted?: number; toppedUp?: number } = {},
+): UserBalance {
   return {
     is_available: total > 0,
-    balance_infos: [{ currency: "USD", total_balance: String(total) }],
+    balance_infos: [
+      {
+        currency: "USD",
+        total_balance: String(total),
+        ...(pools.granted !== undefined ? { granted_balance: String(pools.granted) } : {}),
+        ...(pools.toppedUp !== undefined ? { topped_up_balance: String(pools.toppedUp) } : {}),
+      },
+    ],
   };
 }
 

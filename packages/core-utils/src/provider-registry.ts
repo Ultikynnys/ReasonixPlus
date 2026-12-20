@@ -201,13 +201,12 @@ export const PROVIDER_BILLING_KINDS: ReadonlySet<string> = new Set([
 
 /** Response shapes an account-balance endpoint speaks. `balance-infos` is DeepSeek's
  *  `{balance_infos: [...]}`; `credits-usage` is a `{data: {total_credits,
- *  total_usage}}` credits ledger, whose balance is the difference. */
-export type ProviderBalanceShape = "balance-infos" | "credits-usage";
+ *  total_usage}}` credits ledger, whose balance is the difference; `abliterator-key`
+ *  is Abliterator's `{data: {credit_remaining, balance, pass_credit}}` key reply. */
+const BALANCE_SHAPES = ["balance-infos", "credits-usage", "abliterator-key"] as const;
+export type ProviderBalanceShape = (typeof BALANCE_SHAPES)[number];
 
-export const PROVIDER_BALANCE_SHAPES: ReadonlySet<string> = new Set([
-  "balance-infos",
-  "credits-usage",
-]);
+export const PROVIDER_BALANCE_SHAPES: ReadonlySet<string> = new Set(BALANCE_SHAPES);
 
 /** Where a provider publishes the account balance, and how to read the reply. */
 export interface ProviderBalanceSpec {

@@ -59,6 +59,9 @@ export const DEEPSEEK_CONTEXT_TOKENS: Record<string, number> = {
   "claude-sonnet-4-6": 1_000_000,
   "claude-sonnet-4-6-thinking": 1_000_000,
   "claude-opus-4-6-thinking": 1_000_000,
+  // Abliterator models advertise 1,048,576 tokens; held to the shared 1M ceiling.
+  "kimi-k3.1-pro-abliterated": 1_000_000,
+  "deepseek-v4.1-flash-abliterated": 1_000_000,
 };
 
 /** Lower bound of the user-configurable `contextTokens` setting. */

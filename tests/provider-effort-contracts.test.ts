@@ -27,6 +27,8 @@ describe("researched effort contracts", () => {
     ["opencode", "unknown", []],
     ["synthetic", "hf:openai/gpt-oss-120b", ["low", "medium", "high"]],
     ["experiential", "fable-5", ["low", "medium", "high", "xhigh", "max"]],
+    ["abliterator", "kimi-k3.1-pro-abliterated", ["low", "medium", "high", "xhigh", "max"]],
+    ["abliterator", "deepseek-v4.1-flash-abliterated", ["low", "medium", "high", "xhigh", "max"]],
     ["mimo", "mimo-v2.6-pro", []],
     ["ollama", "llama3.1:latest", []],
     ["ollama", "gpt-oss:120b", ["low", "medium", "high"]],

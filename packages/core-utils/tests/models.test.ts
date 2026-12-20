@@ -183,10 +183,11 @@ describe("KNOWN_MODELS", () => {
       ...ZAI_MODELS,
       ...MIMO_MODELS,
       ...OPENCODE_MODELS,
-      // Synthetic and the separate Gemini API provider are last in display
-      // order, so their catalogs close the list.
+      // Synthetic, the separate Gemini API provider and Abliterator are last in
+      // display order, so their catalogs close the list.
       ...requireProviderSpec("synthetic").models,
       ...requireProviderSpec("gemini-api").models,
+      ...requireProviderSpec("abliterator").models,
     ]);
   });
 });
