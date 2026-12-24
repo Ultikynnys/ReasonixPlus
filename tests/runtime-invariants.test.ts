@@ -1630,6 +1630,7 @@ describe("public-api", () => {
     "MemoryType",
     "MemoryWriteInput",
     "NeedsConfirmationError",
+    "OutputFilterKind",
     "OutputFilterMode",
     "OutputFilterResult",
     "OutputRecoveryCapture",

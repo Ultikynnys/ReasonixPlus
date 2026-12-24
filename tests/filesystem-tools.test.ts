@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry } from "../src/tools.js";
 import { lineDiff, registerFilesystemTools } from "../src/tools/filesystem.js";
 import { compileNameFilter, displayRel } from "../src/tools/filesystem.js";
-import { __setRipgrepForTesting, rgArgs, rgRelOf, ripgrepAvailable } from "../src/tools/fs/rg.js";
+import {
+  __setRipgrepForTesting,
+  rgArgs,
+  rgLineKind,
+  rgRelOf,
+  ripgrepAvailable,
+} from "../src/tools/fs/rg.js";
 import { clampTimeoutSeconds } from "../src/tools/fs/search.js";
 import { ReadTracker } from "../src/tools/read-tracker.js";
 
@@ -39,15 +45,15 @@ describe("filesystem tools (built-in, sandbox-enforced)", () => {
     it("`read` is an alias with the same handler and flags", async () => {
       const out = await tools.dispatch("read", JSON.stringify({ path: "hello.txt", head: 1 }));
       expect(out).toMatch(/^line 1\n/);
-      const spec = tools.specs().find((s) => s.function.name === "read");
-      // The alias ships a pointer, not a second copy of read_file's whole contract.
-      expect(spec?.function.description).toBe(
+      const spec = tools.specOf("read");
+      // The alias is dispatchable but hidden from normal specs; providers that
+      // require `read` advertise their own minimal schema.
+      expect(tools.specs().find((s) => s.function.name === "read")).toBeUndefined();
+      expect(tools.specOf("read")?.function.description).toBe(
         "Alias of `read_file`: same arguments, same behaviour.",
       );
       expect(JSON.stringify(spec?.function.parameters)).toBe(
-        JSON.stringify(
-          tools.specs().find((s) => s.function.name === "read_file")?.function.parameters,
-        ),
+        JSON.stringify(tools.specOf("read_file")?.function.parameters),
       );
       expect(tools.isParallelSafe("read")).toBe(true);
       expect(tools.get("read")?.origin).toBe(tools.get("read_file")?.origin);
@@ -107,6 +113,31 @@ describe("filesystem tools (built-in, sandbox-enforced)", () => {
       expect(out).toContain("line 1000");
       expect(out).not.toMatch(/outline mode/);
       expect(out).not.toMatch(/omitted/);
+    });
+
+    it("switches to outline when full content exceeds the call's token budget", async () => {
+      const bigLines = Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`);
+      await fs.writeFile(join(root, "huge.txt"), bigLines.join("\n"));
+      const out = await tools.dispatch("read_file", JSON.stringify({ path: "huge.txt" }), {
+        maxResultTokens: 200,
+      });
+      expect(out).toMatch(/outline mode/);
+      expect(out).toContain("token result budget");
+      expect(out).toContain("line 1");
+      expect(out).toContain('read_file path:"huge.txt" range:"A-B"');
+    });
+
+    it("fits a scoped range within the call's token budget and points at a smaller range", async () => {
+      const bigLines = Array.from({ length: 500 }, (_, i) => `range line ${i + 1}`);
+      await fs.writeFile(join(root, "ranged.txt"), bigLines.join("\n"));
+      const out = await tools.dispatch(
+        "read_file",
+        JSON.stringify({ path: "ranged.txt", range: "1-500" }),
+        { maxResultTokens: 100 },
+      );
+      expect(out).toContain("range line 1");
+      expect(out).toMatch(/omitted by the 100-token result budget/);
+      expect(out).not.toContain("range line 500");
     });
 
     it("switches to outline mode when file size exceeds outlineThresholdBytes", async () => {
@@ -843,7 +874,25 @@ describe("filesystem tools (built-in, sandbox-enforced)", () => {
         expect(out).not.toMatch(/MARK two/);
       });
 
-      it("flips remaining files to summary mode once 80% of the byte budget is spent", async () => {
+      it("uses the dispatch token budget for list results and keeps summary counts", async () => {
+        __setRipgrepForTesting(false);
+        for (let i = 0; i < 30; i++) {
+          await fs.writeFile(
+            join(root, `budget-${i}.ts`),
+            Array.from({ length: 8 }, () => "BUDGET_MATCH payload content").join("\n"),
+          );
+        }
+        const out = await tools.dispatch(
+          "search_content",
+          JSON.stringify({ pattern: "BUDGET_MATCH", glob: "budget-*.ts" }),
+          { maxResultTokens: 500 },
+        );
+        expect(out).toMatch(/switching to summary mode/);
+        expect(out).toMatch(/budget-\d+\.ts: \d+ match/);
+        expect(out).toContain("refine pattern or path");
+      });
+
+      it("flips remaining files to summary mode once 60% of the byte budget is spent", async () => {
         __setRipgrepForTesting(false);
         const tiny = new ToolRegistry();
         registerFilesystemTools(tiny, { rootDir: root, maxListBytes: 4096 });
@@ -952,6 +1001,10 @@ describe("filesystem tools (built-in, sandbox-enforced)", () => {
       expect(rgRelOf("src/a.ts:12:export const x")).toBe("src/a.ts");
       expect(rgRelOf("src/a.ts:3")).toBe("src/a.ts");
       expect(rgRelOf("src/a.ts-4- context line")).toBe("src/a.ts-4- context line");
+      expect(rgLineKind("src/a.ts:12:export const x")).toBe("match");
+      expect(rgLineKind("src/a.ts:4- context line")).toBe("context");
+      expect(rgLineKind("src/a.ts:3")).toBe("count");
+      expect(rgLineKind("--")).toBeNull();
     });
 
     const rgEngine = ripgrepAvailable();

@@ -4,7 +4,6 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as pathMod from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { capWithMarker } from "@reasonix/core-utils";
 import {
   OutputRecoveryCapture,
   type OutputRecoveryRef,
@@ -12,6 +11,7 @@ import {
 } from "../output-recovery.js";
 import { killProcessTree as killProcessTreeByPid } from "../process-tree.js";
 import { parseCommandChain, runChain } from "../shell-chain.js";
+import { clipConsoleOutput } from "./console-output.js";
 import { tokenizeCommand } from "./parse.js";
 import { baseSpawnOptions } from "./spawn-options.js";
 
@@ -37,7 +37,11 @@ export interface RunCommandResult {
   exitCode: number | null;
   /** Combined stdout+stderr preview, bounded to `maxOutputChars`. */
   output: string;
-  /** True when output was omitted from the preview. */
+  /** Decoded captured output before the preview cap. Absent on older callers. */
+  rawOutput?: string;
+  /** True when `rawOutput` itself is incomplete because the byte capture ceiling was reached. */
+  captureTruncated?: boolean;
+  /** True when output was omitted from the preview or raw capture. */
   truncated?: boolean;
   /** Complete number of stdout+stderr bytes observed. */
   totalOutputBytes?: number;
@@ -294,6 +298,8 @@ export async function runCommand(
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(killTimer);
       opts.signal?.removeEventListener("abort", onAbort);
       live?.end();
@@ -322,17 +328,19 @@ export function assembleResult(args: {
   recovery?: OutputRecoveryRef;
   recoveryError?: string;
 }): RunCommandResult {
-  const capped = capWithMarker(args.buf, args.maxChars);
   const captureDropped = args.totalBytes > args.rawByteLength;
-  const truncated = capped.truncated || captureDropped;
-  const output = capped.truncated
-    ? capped.text
-    : captureDropped
-      ? `${args.buf}\n\n[… ${args.totalBytes - args.rawByteLength} chars omitted …]`
-      : args.buf;
+  const clipped = clipConsoleOutput(args.buf, args.maxChars, {
+    failed: args.exitCode !== 0 || args.timedOut || args.aborted === true,
+  });
+  const output = captureDropped
+    ? `${clipped.text}\n\n[… ${args.totalBytes - args.rawByteLength} output bytes omitted by capture ceiling …]`
+    : clipped.text;
+  const truncated = clipped.truncated || captureDropped;
   return {
     exitCode: args.exitCode,
     output,
+    rawOutput: args.buf,
+    captureTruncated: captureDropped,
     truncated,
     totalOutputBytes: args.totalBytes,
     durationMs: args.durationMs,
@@ -831,6 +839,12 @@ function isBareWindowsName(s: string): boolean {
 /** Doubles embedded quotes per cmd.exe's `""` escape rule; bare alnum passes through unquoted. */
 export function quoteForCmdExe(arg: string): string {
   if (arg === "") return '""';
+  // cmd.exe expands %VAR% even inside double quotes, and %% does not suppress it.
+  if (/%[A-Za-z0-9_][A-Za-z0-9_()]*%/.test(arg)) {
+    throw new Error(
+      `argument ${JSON.stringify(arg)} contains %VAR%, which cmd.exe expands; pass an expanded value or use a native executable`,
+    );
+  }
   if (!/[\s"&|<>^%(),;!]/.test(arg)) return arg;
   return `"${arg.replace(/"/g, '""')}"`;
 }

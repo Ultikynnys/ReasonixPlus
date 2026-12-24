@@ -209,6 +209,7 @@ export {
 export type {
   CommandOutputMetric,
   CommandOutputSummary,
+  OutputFilterKind,
 } from "./telemetry/command-output.js";
 export {
   formatSearchResults,

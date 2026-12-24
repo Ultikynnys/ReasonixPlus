@@ -180,25 +180,25 @@ export function registerRulesTools(registry: ToolRegistry, opts: RulesToolsOptio
   registry.register({
     name: "remember_rule",
     description:
-      "Save a permission rule in the same store the Settings Rules tab edits: auto-approve ('allow'), always confirm ('ask'), refuse ('deny') or store unenforced ('ignore') for a shell command pattern or a directory path, scoped to this workspace or global. Takes effect on the next command or path check; no restart. Use for durable user decisions like 'never prompt for npm test again', not for one-off approvals.",
+      "Save a permission rule in the Settings Rules store: allow, ask, deny, or ignore for a shell command pattern or directory path, scoped to this workspace or global. Takes effect on the next check; use for durable decisions, not one-off approvals.",
     parameters: {
       type: "object",
       properties: {
         kind: fieldSchema(
           "kind",
-          "'shell' matches the command text; 'path' matches a directory prefix.",
+          "'shell' matches command text; 'path' matches a directory prefix.",
         ),
         effect: fieldSchema(
           "effect",
-          "'allow' runs without asking; 'ask' always confirms; 'deny' refuses outright; 'ignore' is stored but not enforced.",
+          "'allow' runs without asking; 'ask' confirms; 'deny' refuses; 'ignore' is stored but unenforced.",
         ),
         pattern: patternSchema(
-          "For kind='shell': a command pattern like 'git *' (or a regex with match='regex'). For kind='path': a directory prefix.",
+          "Command pattern (e.g. 'git *' or a regex with match='regex') for kind='shell'; directory prefix for kind='path'.",
         ),
-        scope: fieldSchema("scope", "'workspace' = this project only; 'global' = every project."),
+        scope: fieldSchema("scope", "'workspace' = this project; 'global' = all projects."),
         match: fieldSchema(
           "match",
-          "Omit for glob-style pattern matching; 'regex' enables regex matching (kind='shell' only).",
+          "Omit for glob matching; 'regex' enables regex (kind='shell' only).",
         ),
       },
       required: WRITE_REQUIRED,
@@ -221,7 +221,7 @@ export function registerRulesTools(registry: ToolRegistry, opts: RulesToolsOptio
   registry.register({
     name: "forget_rule",
     description:
-      "Delete one permission rule by its exact fields as shown by list_rules. Use when a remembered rule has become wrong or the user asks to remove one. Returns 'No matching rule' when nothing matches.",
+      "Delete one permission rule by its exact fields from list_rules. Returns 'No matching rule' when nothing matches.",
     parameters: {
       type: "object",
       properties: {
@@ -235,7 +235,7 @@ export function registerRulesTools(registry: ToolRegistry, opts: RulesToolsOptio
         ),
         mode: fieldSchema(
           "mode",
-          "Rule set to search; defaults to the mode in force. Pass the mode list_rules displayed when it differs.",
+          "Rule set to search; defaults to the mode in force. Pass the mode list_rules showed when it differs.",
         ),
       },
       required: WRITE_REQUIRED,

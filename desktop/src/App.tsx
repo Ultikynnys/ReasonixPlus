@@ -519,6 +519,9 @@ export type UsageStats = {
    *  yet, chip hidden. Resets on session switch. */
   shellOutputRawTokens?: number;
   shellOutputShownTokens?: number;
+  shellOutputFilterSavingsTokens?: number;
+  shellOutputGenericSavingsTokens?: number;
+  shellOutputTruncationSavingsTokens?: number;
 };
 
 export type SessionInfo = {
@@ -2907,6 +2910,9 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
       if (typeof ev.shellOutputRawTokens === "number") {
         next.shellOutputRawTokens = ev.shellOutputRawTokens;
         next.shellOutputShownTokens = ev.shellOutputShownTokens ?? 0;
+        next.shellOutputFilterSavingsTokens = ev.shellOutputFilterSavingsTokens;
+        next.shellOutputGenericSavingsTokens = ev.shellOutputGenericSavingsTokens;
+        next.shellOutputTruncationSavingsTokens = ev.shellOutputTruncationSavingsTokens;
       }
       return { ...state, usage: next };
     }
@@ -3206,6 +3212,9 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
         // (the rebuild happens within the same session).
         shellOutputRawTokens: state.usage.shellOutputRawTokens,
         shellOutputShownTokens: state.usage.shellOutputShownTokens,
+        shellOutputFilterSavingsTokens: state.usage.shellOutputFilterSavingsTokens,
+        shellOutputGenericSavingsTokens: state.usage.shellOutputGenericSavingsTokens,
+        shellOutputTruncationSavingsTokens: state.usage.shellOutputTruncationSavingsTokens,
       };
       return {
         ...state,

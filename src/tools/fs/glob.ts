@@ -6,6 +6,8 @@ import { walkDir } from "./walk.js";
 export interface GlobContext {
   rootDir: string;
   skipDirNames: ReadonlySet<string>;
+  /** Cap on total result bytes, derived from the caller's token budget. */
+  maxListBytes?: number;
 }
 
 export async function globFiles(
@@ -55,13 +57,22 @@ export async function globFiles(
   if (sortBy === "mtime") hits.sort((a, b) => b.mtimeMs - a.mtimeMs);
   else hits.sort((a, b) => a.rel.localeCompare(b.rel));
 
-  const truncated = hits.length > limit;
   const shown = hits.slice(0, limit);
-  const lines = shown.map((h) => h.rel);
-  if (truncated) {
-    lines.push(
-      `[… ${hits.length - limit} more matches: refine pattern or raise limit (max 1000) …]`,
-    );
+  const maxBytes = ctx.maxListBytes ?? Number.MAX_SAFE_INTEGER;
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const hit of shown) {
+    if (bytes + hit.rel.length + 1 > maxBytes) break;
+    lines.push(hit.rel);
+    bytes += hit.rel.length + 1;
+  }
+  const remaining = hits.length - lines.length;
+  if (remaining > 0) {
+    const reason =
+      hits.length > limit && lines.length === limit
+        ? "refine pattern or raise limit (max 1000)"
+        : "refine pattern or narrow the path";
+    lines.push(`[… ${remaining} more matches: ${reason} …]`);
   }
   return lines.join("\n");
 }

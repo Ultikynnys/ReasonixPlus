@@ -118,8 +118,9 @@ export function rgArgs(o: RipgrepOptions): string[] {
   return args;
 }
 
-/** Parse the path prefix out of a ripgrep output line ("rel:line:text" or "rel:count"). */
-export function rgRelOf(line: string): string {
+export type RgLineKind = "match" | "context" | "count";
+
+function parseRgLine(line: string): { rel: string; kind: RgLineKind } | null {
   for (let i = 0; i < line.length; i++) {
     if (line.charAt(i) !== ":") continue;
     let j = i + 1;
@@ -131,9 +132,24 @@ export function rgRelOf(line: string): string {
       if (d < 48 || d > 57) break;
       j++;
     }
-    return line.slice(0, i);
+    const rel = line.slice(0, i);
+    if (j >= line.length) return { rel, kind: "count" };
+    const separator = line.charAt(j);
+    if (separator === ":") return { rel, kind: "match" };
+    if (separator === "-") return { rel, kind: "context" };
+    return null;
   }
-  return line;
+  return null;
+}
+
+/** Parse the path prefix out of a ripgrep output line ("rel:line:text" or "rel:count"). */
+export function rgRelOf(line: string): string {
+  return parseRgLine(line)?.rel ?? line;
+}
+
+/** Classify a rendered ripgrep output line as a match, context, or --count row. */
+export function rgLineKind(line: string): RgLineKind | null {
+  return parseRgLine(line)?.kind ?? null;
 }
 
 /** rg --json record shape — only the fields we consume. */

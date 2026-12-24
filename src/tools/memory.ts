@@ -46,7 +46,7 @@ export function registerMemoryTools(
   const registry_types = loadMemoryTypeRegistry();
   const customTypeNames = registry_types.filter((r) => !r.builtin).map((r) => r.name);
   const typeDescParts = [
-    "'user' = role/skills/prefs; 'feedback' = corrections or confirmed approaches; 'project' = facts/decisions about the current work; 'reference' = pointers to external systems the user uses.",
+    "user = role/skills/prefs; feedback = corrections/confirmed approaches; project = facts or decisions about current work; reference = pointers to external systems.",
   ];
   if (customTypeNames.length > 0) {
     typeDescParts.push(
@@ -67,13 +67,12 @@ export function registerMemoryTools(
         },
         scope: {
           ...memoryScopeEnum(),
-          description:
-            "global = across all projects; project = current sandbox only (needs a workspace).",
+          description: "global = all projects; project = current sandbox only (needs a workspace).",
         },
         name: {
           type: "string",
           description:
-            "Filename-safe id, 3-40 chars, alnum + _ - . (no separators, no leading dot).",
+            "Filename-safe id, 3-40 chars: alnum + _ - . (no separators or leading dot).",
         },
         description: {
           type: "string",
@@ -81,8 +80,7 @@ export function registerMemoryTools(
         },
         content: {
           type: "string",
-          description:
-            "Markdown body. For feedback/project, structure as rule + **Why:** + **How to apply:**.",
+          description: "Markdown body. For feedback/project: rule + **Why:** + **How to apply:**.",
         },
         priority: {
           type: "string",

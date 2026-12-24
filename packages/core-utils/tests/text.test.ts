@@ -34,6 +34,10 @@ describe("sanitizeTerminalText", () => {
     expect(sanitizeTerminalText(`a${ESC}`)).toBe("a");
   });
 
+  it("keeps text on CRLF lines instead of treating the CR as a progress rewrite", () => {
+    expect(sanitizeTerminalText("first\r\nsecond\r\n")).toBe("first\nsecond\n");
+  });
+
   it("is a no-op for ordinary captured text", () => {
     expect(sanitizeTerminalText("Tests 4 passed (4)\n  Duration 1.2s")).toBe(
       "Tests 4 passed (4)\n  Duration 1.2s",

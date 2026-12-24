@@ -5457,7 +5457,15 @@ const reservedTokenCache = new WeakMap<
 // fake zero.
 const shellOutputSummaryCaches = new Map<
   number,
-  { mtimeMs: number; size: number; rawTokens: number; shownTokens: number }
+  {
+    mtimeMs: number;
+    size: number;
+    rawTokens: number;
+    shownTokens: number;
+    filterSavingsTokens: number;
+    genericSavingsTokens: number;
+    truncationSavingsTokens: number;
+  }
 >();
 // One entry per session that produced metrics; cap it so a long-lived backend
 // hopping between many sessions can't accumulate entries forever.
@@ -5466,6 +5474,9 @@ const SHELL_OUTPUT_CACHE_CAP = 32;
 function shellOutputFilteringTotals(sinceMs: number): {
   rawTokens: number;
   shownTokens: number;
+  filterSavingsTokens: number;
+  genericSavingsTokens: number;
+  truncationSavingsTokens: number;
 } | null {
   const path = commandOutputTelemetryPath();
   let stat: { mtimeMs: number; size: number } | null = null;
@@ -5477,7 +5488,13 @@ function shellOutputFilteringTotals(sinceMs: number): {
   }
   const cached = shellOutputSummaryCaches.get(sinceMs);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return { rawTokens: cached.rawTokens, shownTokens: cached.shownTokens };
+    return {
+      rawTokens: cached.rawTokens,
+      shownTokens: cached.shownTokens,
+      filterSavingsTokens: cached.filterSavingsTokens,
+      genericSavingsTokens: cached.genericSavingsTokens,
+      truncationSavingsTokens: cached.truncationSavingsTokens,
+    };
   }
   try {
     const summary = summarizeCommandOutputMetrics(path, { since: sinceMs });
@@ -5485,13 +5502,19 @@ function shellOutputFilteringTotals(sinceMs: number): {
     if (shellOutputSummaryCaches.size >= SHELL_OUTPUT_CACHE_CAP) {
       shellOutputSummaryCaches.clear();
     }
+    const totals = {
+      rawTokens: summary.rawTokens,
+      shownTokens: summary.shownTokens,
+      filterSavingsTokens: summary.filterSavingsTokens,
+      genericSavingsTokens: summary.genericSavingsTokens,
+      truncationSavingsTokens: summary.truncationSavingsTokens,
+    };
     shellOutputSummaryCaches.set(sinceMs, {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
-      rawTokens: summary.rawTokens,
-      shownTokens: summary.shownTokens,
+      ...totals,
     });
-    return { rawTokens: summary.rawTokens, shownTokens: summary.shownTokens };
+    return totals;
   } catch {
     return null;
   }
@@ -5566,6 +5589,9 @@ function emitCtxBreakdown(tab: Tab): void {
         ? {
             shellOutputRawTokens: shellTotals.rawTokens,
             shellOutputShownTokens: shellTotals.shownTokens,
+            shellOutputFilterSavingsTokens: shellTotals.filterSavingsTokens,
+            shellOutputGenericSavingsTokens: shellTotals.genericSavingsTokens,
+            shellOutputTruncationSavingsTokens: shellTotals.truncationSavingsTokens,
           }
         : {}),
     },

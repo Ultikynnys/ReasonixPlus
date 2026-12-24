@@ -31,6 +31,7 @@ import {
   formatSubdirMemorySection,
   readSubdirMemoryContent,
 } from "../memory/subdir.js";
+import { countTokensBounded } from "../tokenizer.js";
 import type { ToolCallContext, ToolRegistry } from "../tools.js";
 import type { JSONSchema } from "../types.js";
 import {
@@ -88,6 +89,105 @@ const HARD_MAX_FILE_BYTES = 32 * 1024 * 1024;
 const OUTLINE_HEAD_LINES = 80;
 /** Bound outline discovery so a no-symbol file does not force a full-file scan. */
 const OUTLINE_SCAN_LINES = 2000;
+const LIST_BYTES_PER_TOKEN = 2;
+const MIN_LIST_BUDGET_BYTES = 1_000;
+
+function resultTokenBudget(ctx?: ToolCallContext): number | undefined {
+  const tokens = ctx?.maxResultTokens;
+  return tokens !== undefined && Number.isFinite(tokens) && tokens > 0
+    ? Math.floor(tokens)
+    : undefined;
+}
+
+function listByteBudget(maxListBytes: number, ctx?: ToolCallContext): number {
+  const tokens = resultTokenBudget(ctx);
+  if (tokens === undefined) return maxListBytes;
+  return Math.min(maxListBytes, Math.max(MIN_LIST_BUDGET_BYTES, tokens * LIST_BYTES_PER_TOKEN));
+}
+
+function fitLinesToTokenBudget(
+  lines: string[],
+  budgetTokens: number | undefined,
+  keep: "head" | "tail",
+): { lines: string[]; omitted: number } {
+  if (!budgetTokens || lines.length === 0) return { lines, omitted: 0 };
+  if (countTokensBounded(lines.join("\n")) <= budgetTokens) return { lines, omitted: 0 };
+  // Reserve enough room for the range header and omission marker, not just a flat margin.
+  const markerAndHeaderReserve = Math.min(100, Math.max(30, Math.floor(budgetTokens * 0.35)));
+  const lineBudget = Math.max(1, budgetTokens - markerAndHeaderReserve);
+  let lo = 0;
+  let hi = lines.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const sample = keep === "tail" ? lines.slice(-mid) : lines.slice(0, mid);
+    if (countTokensBounded(sample.join("\n")) <= lineBudget) lo = mid;
+    else hi = mid - 1;
+  }
+  const kept = lo === 0 ? [] : keep === "tail" ? lines.slice(-lo) : lines.slice(0, lo);
+  return { lines: kept, omitted: lines.length - kept.length };
+}
+
+function formatOutlineResponse(args: {
+  abs: string;
+  rel: string;
+  lines: string[];
+  sizeBytes: number;
+  outlineThresholdBytes: number;
+  scanned: number;
+  hasMore: boolean;
+  reason?: string;
+  maxResultTokens?: number;
+}): string {
+  const collector = createOutlineCollector(args.abs);
+  for (let i = 0; i < args.lines.length; i++) collector.visit(args.lines[i]!, i + 1);
+  const outlineLines = formatOutline(collector.entries)?.split("\n") ?? [];
+  const why = args.reason ? `; ${args.reason}` : "";
+  const header = `[large file: ${formatBytes(args.sizeBytes)}: outline mode (threshold ${formatBytes(args.outlineThresholdBytes)}${why}; scanned first ${args.scanned}${args.hasMore ? "+" : ""} lines)]`;
+  const instructions = [
+    "[to read more, call one of:",
+    `  - read_file path:"${args.rel}" range:"A-B"          : 1-indexed line range`,
+    `  - read_file path:"${args.rel}" head:N  /  tail:N    : first/last N lines`,
+    `  - search_content path:"${args.rel}" pattern:"..."   : grep within this file]`,
+  ];
+  const build = (headCount: number, outlineCount: number): string => {
+    const parts: string[] = [header, "", `[head ${headCount} lines for orientation]`];
+    if (headCount > 0) parts.push(args.lines.slice(0, headCount).join("\n"));
+    if (outlineCount > 0) parts.push("", outlineLines.slice(0, outlineCount).join("\n"));
+    parts.push("", ...instructions);
+    return parts.join("\n");
+  };
+
+  let headCount = Math.min(OUTLINE_HEAD_LINES, args.lines.length);
+  let outlineCount = outlineLines.length;
+  let text = build(headCount, outlineCount);
+  if (args.maxResultTokens !== undefined && countTokensBounded(text) > args.maxResultTokens) {
+    const maxTokens = args.maxResultTokens;
+    const fits = (head: number, outline: number): boolean =>
+      countTokensBounded(build(head, outline)) <= maxTokens;
+    if (!fits(0, outlineCount)) {
+      let lo = 0;
+      let hi = outlineCount;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (fits(0, mid)) lo = mid;
+        else hi = mid - 1;
+      }
+      outlineCount = lo;
+      headCount = 0;
+    } else {
+      let lo = 0;
+      let hi = headCount;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (fits(mid, outlineCount)) lo = mid;
+        else hi = mid - 1;
+      }
+      headCount = lo;
+    }
+    text = build(headCount, outlineCount);
+  }
+  return text;
+}
 
 /** Shape of the `range` argument ("A-B"). Also used to detect a scoped read, which streams a bounded window and therefore stays available at any file size. */
 const LINE_RANGE_RE = /^\d+\s*-\s*\d+$/;
@@ -318,7 +418,7 @@ export function registerFilesystemTools(
   const readTool = {
     parallelSafe: true,
     skipTruncationSave: true,
-    description: `Read a file. A true absolute path outside the sandbox requires user approval; the \`path\` parameter fixes how leading separators resolve. Default returns FULL CONTENT for files ≤ ${Math.round(DEFAULT_OUTLINE_THRESHOLD_BYTES / 1024)} KiB. Optional scoping: head/tail (N lines), range "A-B" (1-indexed inclusive). Larger files auto-switch to outline mode (metadata + head + symbol outline for TS/JS/Python/Go/Rust/Markdown/Protobuf/text): drill in with range or search_content. Scoped reads (range/head/tail) stream a bounded window and work at any size; only an unscoped read of a file over ${Math.round(hardMaxFileBytes / (1024 * 1024))} MiB is refused, and binaries are refused. Use get_file_info for stat.`,
+    description: `Read a file. A true absolute path outside the sandbox requires user approval; \`path\` fixes leading separator resolution. Default returns FULL CONTENT for files <= ${Math.round(DEFAULT_OUTLINE_THRESHOLD_BYTES / 1024)} KiB. Optional scoping: head/tail (N lines), range "A-B" (1-indexed inclusive). Larger files switch to outline mode (metadata + head + symbol outline where supported): drill in with range or search_content. Scoped reads stream at any size; only an unscoped read over ${Math.round(hardMaxFileBytes / (1024 * 1024))} MiB is refused, and binaries are refused. Use get_file_info for stat.`,
     readOnly: true,
     stormExempt: true,
     parameters: {
@@ -327,14 +427,14 @@ export function registerFilesystemTools(
         path: {
           type: "string",
           description:
-            "Relative path under the sandbox; leading / or \\ means sandbox root. A true absolute path outside it requires user approval.",
+            "Relative path under the sandbox; leading / or \\ means sandbox root. True absolute outside paths require approval.",
         },
         head: { type: "integer", description: "If set, return only the first N lines." },
         tail: { type: "integer", description: "If set, return only the last N lines." },
         range: {
           type: "string",
           description:
-            'Inclusive line range like "50-100" or "50-50". 1-indexed. Takes precedence over head/tail when all three are set. Out-of-range requests clamp to file bounds.',
+            'Inclusive 1-indexed range like "50-100" or "50-50"; takes precedence over head/tail and clamps to file bounds.',
         },
       },
       required: ["path"],
@@ -354,6 +454,7 @@ export function registerFilesystemTools(
           throw new Error(`not a file: ${args.path} (it's a directory)`);
         }
         const sizeBytes = stat.size;
+        const tokenBudget = resultTokenBudget(ctx);
         const scoped =
           (typeof args.range === "string" && LINE_RANGE_RE.test(args.range)) ||
           (typeof args.head === "number" && args.head > 0) ||
@@ -388,28 +489,63 @@ export function registerFilesystemTools(
           let lines = text.split(/\r?\n/);
           if (lines.length > 0 && lines[lines.length - 1] === "") lines = lines.slice(0, -1);
           const totalLines = lines.length;
-          if (typeof args.range === "string" && LINE_RANGE_RE.test(args.range)) {
-            const { start, end } = parseLineRange(args.range, totalLines);
+          if (
+            !scoped &&
+            tokenBudget !== undefined &&
+            countTokensBounded(lines.join("\n")) > tokenBudget
+          ) {
             return withSubdirMemory(
               abs,
-              `[range ${start}-${end} of ${totalLines} lines]\n${lines.slice(start - 1, end).join("\n")}`,
+              formatOutlineResponse({
+                abs,
+                rel,
+                lines,
+                sizeBytes,
+                outlineThresholdBytes,
+                scanned: totalLines,
+                hasMore: false,
+                reason: `content exceeds this call's ${tokenBudget}-token result budget`,
+                maxResultTokens: tokenBudget,
+              }),
+            );
+          }
+          if (typeof args.range === "string" && LINE_RANGE_RE.test(args.range)) {
+            const { start, end } = parseLineRange(args.range, totalLines);
+            const fitted = fitLinesToTokenBudget(lines.slice(start - 1, end), tokenBudget, "head");
+            const budgetNote =
+              fitted.omitted > 0
+                ? `\n\n[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with a smaller range]`
+                : "";
+            return withSubdirMemory(
+              abs,
+              `[range ${start}-${end} of ${totalLines} lines]\n${fitted.lines.join("\n")}${budgetNote}`,
             );
           }
           if (typeof args.head === "number" && args.head > 0) {
             const count = Math.min(args.head, totalLines);
+            const fitted = fitLinesToTokenBudget(lines.slice(0, count), tokenBudget, "head");
             const marker =
-              count < totalLines
-                ? `\n\n[…head ${count} of ${totalLines} lines: call again with range / tail for more]`
-                : "";
-            return withSubdirMemory(abs, lines.slice(0, count).join("\n") + marker);
+              fitted.omitted > 0
+                ? `\n\n[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with range / tail for more]`
+                : count < totalLines
+                  ? `\n\n[…head ${count} of ${totalLines} lines: call again with range / tail for more]`
+                  : "";
+            return withSubdirMemory(abs, fitted.lines.join("\n") + marker);
           }
           if (typeof args.tail === "number" && args.tail > 0) {
             const count = Math.min(args.tail, totalLines);
+            const fitted = fitLinesToTokenBudget(
+              lines.slice(totalLines - count),
+              tokenBudget,
+              "tail",
+            );
             const marker =
-              count < totalLines
-                ? `[…tail ${count} of ${totalLines} lines: call again with range / head for more]\n\n`
-                : "";
-            return withSubdirMemory(abs, marker + lines.slice(totalLines - count).join("\n"));
+              fitted.omitted > 0
+                ? `[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with a smaller tail or range]\n\n`
+                : count < totalLines
+                  ? `[…tail ${count} of ${totalLines} lines: call again with range / head for more]\n\n`
+                  : "";
+            return withSubdirMemory(abs, marker + fitted.lines.join("\n"));
           }
           return withSubdirMemory(abs, lines.join("\n"));
         }
@@ -419,53 +555,58 @@ export function registerFilesystemTools(
         if (typeof args.range === "string" && LINE_RANGE_RE.test(args.range)) {
           const { start, end } = parseLineRange(args.range);
           const window = await readLineWindow(fh, inspection, start, end - start + 1);
-          const actualEnd = window.lines.length === 0 ? start : start + window.lines.length - 1;
+          const fitted = fitLinesToTokenBudget(window.lines, tokenBudget, "head");
+          const actualEnd = fitted.lines.length === 0 ? start : start + fitted.lines.length - 1;
           const suffix = window.hasMore ? "; more lines below" : "; EOF";
+          const budgetNote =
+            fitted.omitted > 0
+              ? `\n\n[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with a smaller range]`
+              : "";
           return withSubdirMemory(
             abs,
-            `[range ${start}-${actualEnd}${suffix}]\n${window.lines.join("\n")}`,
+            `[range ${start}-${actualEnd}${suffix}]\n${fitted.lines.join("\n")}${budgetNote}`,
           );
         }
         if (typeof args.head === "number" && args.head > 0) {
           const window = await readLineWindow(fh, inspection, 1, Math.floor(args.head));
-          const marker = window.hasMore
-            ? `\n\n[…head ${window.lines.length} lines; more below: call again with range / tail for more]`
-            : "";
-          return withSubdirMemory(abs, window.lines.join("\n") + marker);
+          const fitted = fitLinesToTokenBudget(window.lines, tokenBudget, "head");
+          const marker =
+            fitted.omitted > 0
+              ? `\n\n[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with a smaller head or range]`
+              : window.hasMore
+                ? `\n\n[…head ${window.lines.length} lines; more below: call again with range / tail for more]`
+                : "";
+          return withSubdirMemory(abs, fitted.lines.join("\n") + marker);
         }
         if (typeof args.tail === "number" && args.tail > 0) {
           const tail = await readLineTail(fh, inspection, Math.floor(args.tail));
+          const fitted = fitLinesToTokenBudget(tail.lines, tokenBudget, "tail");
           const marker =
-            tail.lines.length < tail.totalLines
-              ? `[…tail ${tail.lines.length} of ${tail.totalLines} lines: call again with range / head for more]\n\n`
-              : "";
-          return withSubdirMemory(abs, marker + tail.lines.join("\n"));
+            fitted.omitted > 0
+              ? `[... ${fitted.omitted} more lines omitted by the ${tokenBudget}-token result budget: call again with a smaller tail or range]\n\n`
+              : tail.lines.length < tail.totalLines
+                ? `[…tail ${tail.lines.length} of ${tail.totalLines} lines: call again with range / head for more]\n\n`
+                : "";
+          return withSubdirMemory(abs, marker + fitted.lines.join("\n"));
         }
 
         // Large unscoped reads scan at most OUTLINE_SCAN_LINES. This is the
         // critical no-match fix: outline discovery can no longer turn one
         // read_file call into an unbounded whole-file scan.
         const window = await readLineWindow(fh, inspection, 1, OUTLINE_SCAN_LINES);
-        const collector = createOutlineCollector(abs);
-        for (let i = 0; i < window.lines.length; i++) collector.visit(window.lines[i]!, i + 1);
-        const headLines = window.lines.slice(0, OUTLINE_HEAD_LINES);
-        const outline = formatOutline(collector.entries);
-        const scanned = window.lines.length;
-        const parts: string[] = [
-          `[large file: ${formatBytes(sizeBytes)}: outline mode (threshold ${formatBytes(outlineThresholdBytes)}; scanned first ${scanned}${window.hasMore ? "+" : ""} lines)]`,
-          "",
-          `[head ${headLines.length} lines for orientation]`,
-          headLines.join("\n"),
-        ];
-        if (outline) parts.push("", outline);
-        parts.push(
-          "",
-          "[to read more, call one of:",
-          `  - read_file path:"${rel}" range:"A-B"          : 1-indexed line range`,
-          `  - read_file path:"${rel}" head:N  /  tail:N    : first/last N lines`,
-          `  - search_content path:"${rel}" pattern:"..."   : grep within this file]`,
+        return withSubdirMemory(
+          abs,
+          formatOutlineResponse({
+            abs,
+            rel,
+            lines: window.lines,
+            sizeBytes,
+            outlineThresholdBytes,
+            scanned: window.lines.length,
+            hasMore: window.hasMore,
+            maxResultTokens: tokenBudget,
+          }),
         );
-        return withSubdirMemory(abs, parts.join("\n"));
       } finally {
         await fh.close();
       }
@@ -478,6 +619,7 @@ export function registerFilesystemTools(
   registry.register({
     name: "read",
     ...readTool,
+    advertise: false,
     description: "Alias of `read_file`: same arguments, same behaviour.",
   });
 
@@ -498,10 +640,20 @@ export function registerFilesystemTools(
     fn: async (args: { path?: string }, ctx?: ToolCallContext) => {
       const abs = await safePath(args.path ?? ".", "list_directory", ctx);
       const entries = await fs.readdir(abs, { withFileTypes: true });
+      const budget = listByteBudget(maxListBytes, ctx);
       const lines: string[] = [];
+      let bytes = 0;
+      let omitted = 0;
       for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        lines.push(e.isDirectory() ? `${e.name}/` : e.name);
+        const line = e.isDirectory() ? `${e.name}/` : e.name;
+        if (bytes + line.length + 1 > budget) {
+          omitted = entries.length - lines.length;
+          break;
+        }
+        lines.push(line);
+        bytes += line.length + 1;
       }
+      if (omitted > 0) lines.push(`[... ${omitted} more entries omitted by result budget ...]`);
       return withDirMemory(abs, lines.join("\n") || "(empty directory)");
     },
   });
@@ -510,7 +662,7 @@ export function registerFilesystemTools(
     name: "directory_tree",
     parallelSafe: true,
     skipTruncationSave: true,
-    description: `Recursively list entries with indented tree structure (dirs marked '/'). Budget-aware: maxDepth defaults to 2, large subtrees (>50 children) auto-collapse to "[N hidden, list_directory to inspect]", and dependency / VCS / build directories (${[...WALK_SKIP_DIR_NAMES].length} names) are skipped unless include_deps:true. For single-level use list_directory; for path lookups use search_files; for code lookups use search_content.`,
+    description: `Recursively list entries as an indented tree (dirs marked '/'). maxDepth defaults to 2; subtrees with >50 children collapse to "[N hidden, list_directory to inspect]"; dependency / VCS / build dirs (${[...WALK_SKIP_DIR_NAMES].length} names) are skipped unless include_deps:true. For one level use list_directory; for paths use search_files; for code use search_content.`,
     readOnly: true,
     parameters: {
       type: "object",
@@ -518,13 +670,11 @@ export function registerFilesystemTools(
         path: { type: "string", description: "Root of the tree (default: sandbox root)." },
         maxDepth: {
           type: "integer",
-          description:
-            "Max recursion depth (default 2). Depth 0 shows only the top-level entries; depth 2 is usually enough to see module structure.",
+          description: "Max depth (default 2; 0 = top level only).",
         },
         include_deps: {
           type: "boolean",
-          description:
-            "When true, also traverse node_modules / .git / dist / build / etc. Off by default: most exploration questions are about the user's own code.",
+          description: "Include node_modules / .git / dist / build.",
         },
       },
     },
@@ -535,6 +685,7 @@ export function registerFilesystemTools(
       const startAbs = await safePath(args.path ?? ".", "directory_tree", ctx);
       const maxDepth = typeof args.maxDepth === "number" ? args.maxDepth : 2;
       const includeDeps = args.include_deps === true;
+      const listBudget = listByteBudget(maxListBytes, ctx);
       const lines: string[] = [];
       let totalBytes = 0;
       let truncated = false;
@@ -579,8 +730,8 @@ export function registerFilesystemTools(
           const suffix = skip ? " (skipped: pass include_deps:true to traverse)" : "";
           const line = e.isDirectory() ? `${indent}${e.name}/${suffix}` : `${indent}${e.name}`;
           totalBytes += line.length + 1;
-          if (totalBytes > maxListBytes) {
-            lines.push(`  [… tree truncated at ${maxListBytes} bytes …]`);
+          if (totalBytes > listBudget) {
+            lines.push(`  [… tree truncated at ${listBudget} bytes …]`);
             truncated = true;
             return;
           }
@@ -601,7 +752,7 @@ export function registerFilesystemTools(
     parallelSafe: true,
     skipTruncationSave: true,
     description:
-      "Find files whose NAME matches a substring or regex. Case-insensitive. Walks recursively and returns one path per line. Skips dependency / VCS / build directories by default. The walk times out after 30 seconds by default and returns partial results; results are capped at 1000.",
+      "Find files by case-insensitive NAME substring or regex. Recursive; one path per line. Skips dependency / VCS / build dirs. Times out after 30s (partial results); capped at 1000.",
     readOnly: true,
     parameters: {
       type: "object",
@@ -613,13 +764,11 @@ export function registerFilesystemTools(
         },
         include_deps: {
           type: "boolean",
-          description:
-            "When true, also walk node_modules / .git / dist / build / etc. Off by default: most filename searches are about the user's own code.",
+          description: "Also walk node_modules / .git / dist / build.",
         },
         timeout_seconds: {
           type: "integer",
-          description:
-            "Walk timeout in seconds (default 30, max 300); partial results are returned when it expires.",
+          description: "Timeout in seconds (default 30, max 300); partial results returned.",
         },
         limit: {
           type: "integer",
@@ -639,7 +788,11 @@ export function registerFilesystemTools(
       toolCtx,
     ) =>
       searchFiles(
-        { rootDir, maxListBytes, skipDirNames: WALK_SKIP_DIR_NAMES },
+        {
+          rootDir,
+          maxListBytes: listByteBudget(maxListBytes, toolCtx),
+          skipDirNames: WALK_SKIP_DIR_NAMES,
+        },
         await safePath(args.path ?? ".", "search_files", toolCtx),
         { ...args, signal: toolCtx?.signal },
       ),
@@ -650,8 +803,8 @@ export function registerFilesystemTools(
     parallelSafe: true,
     skipTruncationSave: true,
     description: rgEngine
-      ? "Recursively grep file CONTENTS for a substring or regex: 'where is X called', 'what files contain Y'. Ripgrep-backed (honors .gitignore) when available, built-in scanner otherwise. Returns one match per line as `path:line: text`, capped at 200 matches. Pass `summary_only:true` for a `rel: N matches` histogram. Times out after timeout_seconds (default 30, max 300) and returns partial results. Skips dependency / VCS / build dirs and binary files. For file NAMES use search_files."
-      : "Recursively grep file CONTENTS for a substring or regex: 'where is X called', 'what files contain Y'. Returns one match per line as `path:line: text`. Per-file hit cap 30; when the byte budget is mostly spent, remaining files switch to a `rel: N matches` histogram. Pass `summary_only:true` for just the histogram. Times out after timeout_seconds (default 30, max 300) and returns partial results. Skips dependency / VCS / build dirs and binary files. For file NAMES use search_files.",
+      ? "Recursively grep file CONTENTS for a substring or regex. Ripgrep-backed when available (honors .gitignore), built-in otherwise. Returns `path:line: text` matches, capped at 200; `summary_only:true` returns per-file counts. Skips dependency / VCS / build dirs and binary files. For file names use search_files."
+      : "Recursively grep file CONTENTS for a substring or regex. Returns `path:line: text`; per-file hit cap 30, and when the byte budget is mostly spent remaining files switch to a `rel: N matches` histogram. `summary_only:true` returns only the histogram. Skips dependency / VCS / build dirs and binary files. For file names use search_files.",
     readOnly: true,
     parameters: {
       type: "object",
@@ -667,7 +820,7 @@ export function registerFilesystemTools(
         glob: {
           type: "string",
           description:
-            "Filename filter. Glob when it contains `*`/`?`/`{`/`[`; otherwise substring. Patterns with `/` match the path relative to the search root.",
+            "Filename filter: glob when it has `*`/`?`/`{`/`[`, otherwise substring; `/` paths match relative to search root.",
         },
         case_sensitive: {
           type: "boolean",
@@ -675,22 +828,19 @@ export function registerFilesystemTools(
         },
         include_deps: {
           type: "boolean",
-          description: "Also search node_modules / .git / dist / build / etc. Default off.",
+          description: "Include node_modules / .git / dist / build.",
         },
         context: {
           type: "integer",
-          description:
-            "Lines of context around each match (both sides). Default 0, capped 20. Ripgrep-style output.",
+          description: "Context lines around each match; default 0, max 20.",
         },
         summary_only: {
           type: "boolean",
-          description:
-            "Skip line content, return `rel: N matches` per file. Use for 'where does this exist at all' before drilling in.",
+          description: "Return `rel: N matches` per file without line content.",
         },
         timeout_seconds: {
           type: "integer",
-          description:
-            "Abort and return partial results after this many seconds (default 30, max 300). Raise it for a large tree.",
+          description: "Timeout in seconds (default 30, max 300); returns partial results.",
         },
       },
       required: ["pattern"],
@@ -711,7 +861,7 @@ export function registerFilesystemTools(
       searchContent(
         {
           rootDir,
-          maxListBytes,
+          maxListBytes: listByteBudget(maxListBytes, toolCtx),
           skipDirNames: WALK_SKIP_DIR_NAMES,
           isBinaryByName: isLikelyBinaryByName,
           nameMatch: compileNameFilter(typeof args.glob === "string" ? args.glob : null),
@@ -726,7 +876,7 @@ export function registerFilesystemTools(
     parallelSafe: true,
     skipTruncationSave: true,
     description:
-      "List files matching a glob pattern, sorted by mtime (most-recently-modified first) by default. Use this for 'what changed lately', 'find all *.test.ts', 'all configs under src/'. Pattern matches against the path RELATIVE to the search root. Skips dependency / VCS / build dirs by default. Default limit 200; raise via `limit` (max 1000). Different from `search_files` (substring on basename) and `search_content` (matches inside file contents).",
+      "List files matching a glob pattern, sorted by mtime newest first by default. Use for 'what changed lately' or locating files; pattern matches paths RELATIVE to the search root. Skips dependency / VCS / build dirs; default limit 200 (max 1000). For basename substrings use search_files; for contents use search_content.",
     readOnly: true,
     parameters: {
       type: "object",
@@ -737,23 +887,20 @@ export function registerFilesystemTools(
         },
         path: {
           type: "string",
-          description:
-            "Base directory to walk (default: sandbox root). The pattern matches relative to this path.",
+          description: "Base directory (default sandbox root); pattern matches relative to it.",
         },
         sort_by: {
           type: "string",
           enum: ["mtime", "name"],
-          description:
-            "Sort order. 'mtime' (default) shows most-recently-modified first: useful for 'what did I change today'. 'name' is alphabetical.",
+          description: "Sort order: 'mtime' (default, newest first) or 'name'.",
         },
         include_deps: {
           type: "boolean",
-          description:
-            "When true, also walk node_modules / .git / dist / build / etc. Off by default.",
+          description: "Also walk node_modules / .git / dist / build.",
         },
         limit: {
           type: "integer",
-          description: "Cap on returned matches. Default 200; clamped to [1, 1000].",
+          description: "Max matches (default 200, max 1000).",
         },
       },
       required: ["pattern"],
@@ -769,7 +916,11 @@ export function registerFilesystemTools(
       toolCtx,
     ) =>
       globFiles(
-        { rootDir, skipDirNames: WALK_SKIP_DIR_NAMES },
+        {
+          rootDir,
+          skipDirNames: WALK_SKIP_DIR_NAMES,
+          maxListBytes: listByteBudget(maxListBytes, toolCtx),
+        },
         await safePath(args.path ?? ".", "glob", toolCtx),
         { ...args, signal: toolCtx?.signal },
       ),
@@ -882,14 +1033,14 @@ export function registerFilesystemTools(
   registry.register({
     name: "multi_edit",
     description:
-      "Apply an ordered batch of literal SEARCH/REPLACE edits across one or more existing files. Read every target with `read_file` first in this session. Build each `search` from the exact returned text, preserving spaces, tabs, indentation, and line breaks; it is not a regex and must match exactly once at the moment that edit runs. Include enough unchanged surrounding context to make each search unique. The tool validates the entire batch before writing, so any validation failure leaves every file untouched. Edits to the same file run in array order, and later searches may match text inserted by earlier edits. On a not-found or ambiguous error, do not retry the same payload: re-read or search for the current text, then send a corrected batch. Use this for coordinated multi-file changes, not for creating files or replacing every occurrence.",
+      "Apply an ordered batch of literal SEARCH/REPLACE edits to one or more existing files. Read every target with `read_file` first. Each `search` must match exactly once when its edit runs; include enough surrounding context to be unique. The whole batch is validated before writing, so a failure leaves every file untouched. Same-file edits run in order; later searches see earlier replacements. On not-found/ambiguous errors, re-read or search, then send a corrected batch. Use for coordinated multi-file changes, not file creation or global replace.",
     parameters: {
       type: "object",
       properties: {
         edits: {
           type: "array",
           description:
-            "Ordered edits, minimum 1. Put `path` first, then exact `search`, then `replace`. Repeat the same path for multiple edits; later edits see earlier replacements.",
+            "Ordered edits (minimum 1): `path` first, then exact `search`, then `replace`; repeat path for multiple edits (later edits see earlier replacements).",
           items: {
             type: "object",
             properties: {

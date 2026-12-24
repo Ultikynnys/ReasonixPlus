@@ -1037,6 +1037,9 @@ export interface CtxBreakdownEvent {
    *  when telemetry is absent or the summary is unavailable — the UI shows no chip. */
   shellOutputRawTokens?: number;
   shellOutputShownTokens?: number;
+  shellOutputFilterSavingsTokens?: number;
+  shellOutputGenericSavingsTokens?: number;
+  shellOutputTruncationSavingsTokens?: number;
 }
 
 export type MemoryEntryKind = "project_file" | "global_file" | "structured";

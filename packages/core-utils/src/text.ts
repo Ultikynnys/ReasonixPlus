@@ -218,7 +218,7 @@ export function stripAnsi(text: string): string {
  *  spinners / bars overwrite the line), and drop any remaining non-printing
  *  control byte (BEL, backspace, DEL, …) while keeping tabs and newlines. */
 export function sanitizeTerminalText(text: string): string {
-  const lines = stripAnsi(text).split("\n");
+  const lines = stripAnsi(text).replace(/\r\n/g, "\n").split("\n");
   let out = "";
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;

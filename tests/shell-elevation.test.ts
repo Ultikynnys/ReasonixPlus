@@ -102,7 +102,8 @@ describe("assembleResult", () => {
       maxChars: 10,
     });
     expect(r.truncated).toBe(true);
-    expect(r.output.startsWith("xxxxxxxxxx")).toBe(true);
+    expect(r.output.startsWith("x".repeat(8))).toBe(true);
+    expect(r.output.endsWith("xx")).toBe(true);
     expect(r.output).toContain("[… 90 chars omitted …]");
   });
 

@@ -124,13 +124,115 @@ const RISKY_ARGS: Readonly<Record<string, ReadonlyArray<string>>> = {
 };
 
 function tailHasRisky(tail: readonly string[], risky: readonly string[]): boolean {
-  for (const a of tail) {
-    for (const r of risky) {
-      if (a === r) return true;
-      if (a.startsWith(`${r}=`)) return true;
+  return tail.some((a) => risky.some((r) => a === r || a.startsWith(`${r}=`)));
+}
+
+const GIT_BRANCH_READ_FLAGS = new Set([
+  "-a",
+  "--all",
+  "-r",
+  "--remotes",
+  "-v",
+  "-vv",
+  "--verbose",
+  "--list",
+  "-l",
+  "--show-current",
+  "--color",
+  "--no-color",
+  "--column",
+  "--no-column",
+  "--abbrev",
+  "--no-abbrev",
+  "--omit-empty",
+  "--no-omit-empty",
+]);
+
+const GIT_BRANCH_VALUE_OPTIONS = new Set([
+  "--contains",
+  "--no-contains",
+  "--merged",
+  "--no-merged",
+  "--points-at",
+  "--format",
+  "--sort",
+]);
+
+const GIT_BRANCH_MUTATING_FLAGS = new Set([
+  "-d",
+  "-D",
+  "--delete",
+  "-m",
+  "-M",
+  "--move",
+  "-c",
+  "-C",
+  "--copy",
+  "-f",
+  "--force",
+  "-u",
+  "--set-upstream-to",
+  "--unset-upstream",
+  "--edit-description",
+  "--track",
+  "--no-track",
+  "--create-reflog",
+]);
+
+/** `git branch <name>` creates a branch; only explicit list forms are read-only. */
+function isReadOnlyGitBranch(argv: readonly string[]): boolean {
+  const args = argv.slice(2);
+  const optionEnd = args.indexOf("--");
+  const listMode = args
+    .slice(0, optionEnd === -1 ? args.length : optionEnd)
+    .some((arg) => arg === "--list" || arg === "-l");
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (GIT_BRANCH_MUTATING_FLAGS.has(arg) || arg.startsWith("--set-upstream-to=")) {
+      return false;
     }
+    if (arg === "--") return listMode;
+    if (arg === "--list" || arg === "-l") continue;
+    if (
+      arg.startsWith("--format=") ||
+      arg.startsWith("--sort=") ||
+      arg.startsWith("--contains=") ||
+      arg.startsWith("--no-contains=") ||
+      arg.startsWith("--merged=") ||
+      arg.startsWith("--no-merged=") ||
+      arg.startsWith("--points-at=") ||
+      arg.startsWith("--abbrev=") ||
+      arg.startsWith("--color=") ||
+      arg.startsWith("--column=")
+    ) {
+      continue;
+    }
+    if (GIT_BRANCH_VALUE_OPTIONS.has(arg)) {
+      if (i + 1 < args.length && !args[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      if (GIT_BRANCH_READ_FLAGS.has(arg) || /^-v+$/.test(arg)) continue;
+      return false;
+    }
+    if (!listMode) return false;
   }
-  return false;
+  return true;
+}
+
+const GIT_REMOTE_READ_SUBCOMMANDS = new Set(["show", "get-url"]);
+
+/** `git remote update` fetches; `set-*`/`add`/`remove`/`prune` mutate config or refs. */
+function isReadOnlyGitRemote(argv: readonly string[]): boolean {
+  const args = argv.slice(2);
+  let i = 0;
+  while (i < args.length && args[i]!.startsWith("-")) {
+    const arg = args[i]!;
+    if (arg !== "-v" && arg !== "--verbose") return false;
+    i++;
+  }
+  if (i >= args.length) return true;
+  return GIT_REMOTE_READ_SUBCOMMANDS.has(args[i]!);
 }
 
 /** Issue #259 — default sensitive-path prefixes (tilde-relative). Matching a path argument against these
@@ -168,6 +270,37 @@ function resolveSensitivePath(token: string, projectRoot: string): string | null
     expanded = expandTilde(expanded);
   }
   return pathMod.resolve(projectRoot, expanded);
+}
+
+const PATH_ARG_COMMANDS = new Set([
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "file",
+  "ls",
+  "tree",
+  "find",
+  "grep",
+  "rg",
+  "git",
+]);
+
+/** True when an allowlisted filesystem reader names a path outside the workspace root. */
+export function hasOutsideWorkspacePathArgs(argv: readonly string[], projectRoot: string): boolean {
+  const bin = pathMod
+    .basename(argv[0] ?? "")
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat)$/, "");
+  if (!PATH_ARG_COMMANDS.has(bin)) return false;
+  const root = pathMod.resolve(projectRoot);
+  for (const token of argv.slice(1)) {
+    if (isNullDeviceAlias(token)) continue;
+    const resolved = resolveSensitivePath(token, root);
+    if (!resolved) continue;
+    if (!pathIsUnder(resolved, root)) return true;
+  }
+  return false;
 }
 
 function expandPrefix(prefix: string): string {
@@ -351,6 +484,8 @@ export function isAllowed(
 
     const risky = RISKY_ARGS[prefix];
     if (risky && tailHasRisky(argv.slice(matchInfo.matchedTokenCount), risky)) return false;
+    if (prefix === "git branch" && !isReadOnlyGitBranch(argv)) return false;
+    if (prefix === "git remote" && !isReadOnlyGitRemote(argv)) return false;
     if (
       projectRoot &&
       hasSensitivePathArgs(
@@ -361,6 +496,7 @@ export function isAllowed(
       )
     )
       return false;
+    if (projectRoot && hasOutsideWorkspacePathArgs(argv, projectRoot)) return false;
     return true;
   }
   return false;

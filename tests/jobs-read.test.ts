@@ -1,7 +1,11 @@
 /** JobRegistry: read() output view, cursors and the char-budget cap. Real spawns, inline `node -e`. */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_READ_MAX_CHARS, JobRegistry } from "../src/tools/jobs.js";
+import {
+  DEFAULT_READ_MAX_CHARS,
+  DEFAULT_STARTUP_PREVIEW_CHARS,
+  JobRegistry,
+} from "../src/tools/jobs.js";
 import { disposeJobDir, makeJobDir, waitFor } from "./support/job-fixture.js";
 
 describe("JobRegistry reads", () => {
@@ -99,6 +103,62 @@ describe("JobRegistry reads", () => {
       const head = registry.read(res.jobId, { since: 0 });
       expect(head?.output.length ?? 0).toBeLessThanOrEqual(DEFAULT_READ_MAX_CHARS + 120);
       expect(head?.output).toContain("continue with since=");
+    },
+  );
+
+  it("decodes a multibyte UTF-8 character split across chunks", async () => {
+    const cmd = `node -e "process.stdout.write(Buffer.from([0x68,0xc3])); setTimeout(()=>process.stdout.write(Buffer.from([0xa9,0x0a])), 150); setTimeout(()=>{}, 10000)"`;
+    const res = await registry.start(cmd, { cwd, waitSec: 0.8 });
+    await waitFor(() => registry.read(res.jobId)?.output.includes("hé"), 3000);
+    const out = registry.read(res.jobId)?.output ?? "";
+    expect(out).toContain("hé");
+    expect(out).not.toContain("\ufffd");
+  });
+
+  it("delta reads return only new output and advance an opaque cursor", async () => {
+    const cmd = `node -e "console.log('first'); setTimeout(()=>console.log('second'), 1000); setTimeout(()=>{}, 10000)"`;
+    const res = await registry.start(cmd, { cwd, waitSec: 0.6 });
+    expect(res.preview).toContain("first");
+    await waitFor(() => registry.read(res.jobId)?.output.includes("second"), 3000);
+    const delta = registry.read(res.jobId, { delta: true });
+    expect(delta?.output).not.toContain("first");
+    expect(delta?.output).toContain("second");
+    expect(delta?.nextCursor).toBeGreaterThanOrEqual(res.nextCursor);
+    const again = registry.read(res.jobId, { delta: true });
+    expect(again?.output).toBe("");
+    const replay = registry.read(res.jobId, { since: 0 });
+    expect(replay?.output).toContain("first");
+    expect(replay?.output).toContain("second");
+  });
+
+  it("reduces repeated console noise in job reads", async () => {
+    const cmd = `node -e "for (let i=0;i<3;i++) console.log('same generated output line'); setTimeout(()=>{}, 10000)"`;
+    const res = await registry.start(cmd, { cwd, waitSec: 0.5 });
+    await waitFor(() => registry.read(res.jobId)?.output.includes("repeated 3 times"), 3000);
+    expect(registry.read(res.jobId)?.output).toContain(
+      "same generated output line [repeated 3 times]",
+    );
+  });
+
+  it("caps the startup preview to its small tail budget", { timeout: 20000 }, async () => {
+    const cmd = `node -e "for (let i=0;i<9000;i++) console.log('line'+i+'-'+'y'.repeat(30)); setTimeout(()=>{}, 10000)"`;
+    const res = await registry.start(cmd, { cwd, waitSec: 0.5 });
+    expect(res.preview.length).toBeLessThanOrEqual(DEFAULT_STARTUP_PREVIEW_CHARS + 120);
+  });
+
+  it(
+    "marks older output dropped when a cursor predates the retained ring",
+    { timeout: 20000 },
+    async () => {
+      const cmd = `node -e "for (let i=0;i<40;i++) console.log('ring-line-'+i); setTimeout(()=>{}, 10000)"`;
+      const res = await registry.start(cmd, { cwd, waitSec: 0.6, maxBufferBytes: 120 });
+      await waitFor(() => registry.read(res.jobId)?.output.includes("ring-line-39"), 3000);
+      const replay = registry.read(res.jobId, { since: 0 });
+      expect(replay?.output).toContain("earlier output dropped before cursor");
+      expect(replay?.output).toContain("ring-line-39");
+      expect(replay?.nextCursor).toBeGreaterThanOrEqual(res.nextCursor);
+      const after = registry.read(res.jobId, { since: replay?.nextCursor });
+      expect(after?.output).toBe("");
     },
   );
 });

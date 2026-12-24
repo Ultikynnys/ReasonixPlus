@@ -7,7 +7,7 @@ import {
 } from "@reasonix/core-utils/path-utils";
 import { looksBinary } from "./binary.js";
 import { getRegexRunner } from "./regex-runner.js";
-import { GLOB_METACHARS, rgRelOf, ripgrepAvailable, runRipgrep } from "./rg.js";
+import { GLOB_METACHARS, rgLineKind, rgRelOf, ripgrepAvailable, runRipgrep } from "./rg.js";
 import { throwIfAborted, walkDir } from "./walk.js";
 
 export interface SearchContext {
@@ -48,6 +48,7 @@ export async function searchFiles(
   let totalBytes = 0;
   let timedOut = false;
   let truncated = false;
+  let truncatedBy: "limit" | "bytes" | null = null;
   const shouldStop = (): boolean => {
     if (timedOut || truncated) return true;
     if (Date.now() >= deadline) {
@@ -76,12 +77,14 @@ export async function searchFiles(
         const rel = displayRel(ctx.rootDir, entry.full);
         if (totalBytes + rel.length + 1 > ctx.maxListBytes) {
           truncated = true;
+          truncatedBy = "bytes";
           return false;
         }
         matches.push(rel);
         totalBytes += rel.length + 1;
         if (matches.length >= limit) {
           truncated = true;
+          truncatedBy = "limit";
           return false;
         }
         return true;
@@ -100,7 +103,9 @@ export async function searchFiles(
   }
   if (truncated) {
     matches.push(
-      `... (truncated at ${matches.length} results: refine pattern/path or raise limit)`,
+      truncatedBy === "bytes"
+        ? truncatedAtBytes(ctx.maxListBytes)
+        : `... (truncated at ${matches.length} results: refine pattern/path or raise limit)`,
     );
   } else if (timedOut) {
     matches.push(timedOutPartial(timeoutSec));
@@ -111,7 +116,7 @@ export async function searchFiles(
 /** Per-file printed-hit cap; beyond this we emit a "N more matches in this file" footer. */
 const MAX_HITS_PER_FILE = 30;
 /** Once printed bytes pass this fraction of the byte budget, remaining files switch to histogram. */
-const SUMMARY_MODE_TRIGGER_RATIO = 0.8;
+const SUMMARY_MODE_TRIGGER_RATIO = 0.6;
 // Soft walk deadline in seconds, clamped to [1, 300] — mirrors upstream's
 // grep tool (default 30, max 300). On expiry the search returns partial
 // results with a "timed out" footer instead of throwing.
@@ -140,13 +145,23 @@ function truncatedAtBytes(maxBytes: number): string {
   return `[… truncated at ${maxBytes} bytes : refine pattern or path …]`;
 }
 
+function formatMatchCount(rel: string, count: number): string {
+  return `${rel}: ${count} match${count === 1 ? "" : "es"}`;
+}
+
+function summaryModeNotice(pct?: number): string {
+  return pct === undefined
+    ? "[switching to summary mode: byte budget reached; remaining matches are counts]"
+    : `[switching to summary mode: byte budget at ${pct}%; remaining matches are counts]`;
+}
+
 /** "path:count" → "path: N match(es)" (ripgrep --count output). */
 function formatRgSummary(lines: string[]): string[] {
-  return lines.map((l) => {
-    const i = l.lastIndexOf(":");
-    if (i === -1) return l;
-    const count = Number.parseInt(l.slice(i + 1), 10);
-    return `${l.slice(0, i)}: ${count} match${count === 1 ? "" : "es"}`;
+  return lines.map((line) => {
+    const rel = rgRelOf(line);
+    if (rel === line) return line;
+    const count = Number.parseInt(line.slice(rel.length + 1), 10);
+    return Number.isFinite(count) ? formatMatchCount(rel, count) : line;
   });
 }
 
@@ -222,9 +237,7 @@ export async function searchContent(
     summaryMode = true;
     if (!summaryNoticeEmitted) {
       const pct = Math.round((totalBytes / ctx.maxListBytes) * 100);
-      pushLine(
-        `[switching to summary mode: byte budget at ${pct}%; remaining files will report match counts only]`,
-      );
+      pushLine(summaryModeNotice(pct));
       summaryNoticeEmitted = true;
     }
   };
@@ -276,13 +289,48 @@ export async function searchContent(
         });
         const out: string[] = [];
         let bytes = 0;
-        for (const l of summaryOnly ? formatRgSummary(lines) : lines) {
-          if (bytes + l.length + 1 > ctx.maxListBytes) {
-            out.push(truncatedAtBytes(ctx.maxListBytes));
-            break;
+        const rendered = summaryOnly ? formatRgSummary(lines) : lines;
+        for (let i = 0; i < rendered.length; i++) {
+          const l = rendered[i] ?? "";
+          const overBudget = bytes + l.length + 1 > ctx.maxListBytes;
+          const overSummaryThreshold =
+            !summaryOnly &&
+            !overBudget &&
+            bytes > SUMMARY_MODE_TRIGGER_RATIO * ctx.maxListBytes &&
+            l !== "--";
+          if (!overBudget && !overSummaryThreshold) {
+            out.push(l);
+            bytes += l.length + 1;
+            continue;
           }
-          out.push(l);
-          bytes += l.length + 1;
+          if (!summaryOnly) {
+            const counts = new Map<string, number>();
+            for (let j = i; j < lines.length; j++) {
+              const raw = lines[j] ?? "";
+              if (rgLineKind(raw) !== "match") continue;
+              const rel = rgRelOf(raw);
+              counts.set(rel, (counts.get(rel) ?? 0) + 1);
+            }
+            const notice = summaryModeNotice(
+              overBudget ? undefined : Math.round((bytes / ctx.maxListBytes) * 100),
+            );
+            if (bytes + notice.length + 1 <= ctx.maxListBytes) {
+              out.push(notice);
+              bytes += notice.length + 1;
+            }
+            for (const [rel, count] of counts) {
+              const line = formatMatchCount(rel, count);
+              if (bytes + line.length + 1 > ctx.maxListBytes) {
+                out.push(truncatedAtBytes(ctx.maxListBytes));
+                break;
+              }
+              out.push(line);
+              bytes += line.length + 1;
+            }
+          } else {
+            out.push(truncatedAtBytes(ctx.maxListBytes));
+          }
+          break;
         }
         let result = out.join("\n");
         if (result === "") {
@@ -375,7 +423,7 @@ export async function searchContent(
       fileHitCounts.set(rel, hits.length);
 
       if (summaryMode) {
-        if (!pushLine(`${rel}: ${hits.length} match${hits.length === 1 ? "" : "es"}`)) return false;
+        if (!pushLine(formatMatchCount(rel, hits.length))) return false;
         return true;
       }
 

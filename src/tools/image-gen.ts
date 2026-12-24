@@ -33,7 +33,7 @@ export type ImageQuality = (typeof QUALITIES)[number];
 export type ImageBackground = (typeof BACKGROUNDS)[number];
 
 const DESCRIPTION =
-  "Generate an image from a text prompt and save it as a PNG. Relative output paths resolve under the workspace; absolute paths are accepted. If omitted, save under .reasonix/generated-images/<slug>-<timestamp>.png. Runs on the user's signed-in OpenAI/ChatGPT account (draws on plan quota, not billed against an OpenAI API key), so it is available only when an OpenAI OAuth session is configured. Returns the saved path, plus the pixels when your model accepts images. Use it for icons, illustrations, textures, banners, or any visual asset the task needs.";
+  "Generate a PNG from a text prompt and save it. Relative paths resolve under the workspace; absolute paths accepted. Default: .reasonix/generated-images/<slug>-<timestamp>.png. Runs on the user's signed-in ChatGPT/OpenAI plan quota, so an OpenAI OAuth session is required. Returns the saved path plus pixels when your model accepts images.";
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
   return typeof value === "string" && (allowed as readonly string[]).includes(value)
@@ -113,7 +113,7 @@ export function registerImageGenTool(
         prompt: {
           type: "string",
           description:
-            "Text description of the image to generate. Describe the subject, style, palette, and composition; say 'no text' when you don't want lettering.",
+            "Image description: subject, style, palette, composition; say 'no text' to omit lettering.",
         },
         size: {
           type: "string",
@@ -133,7 +133,7 @@ export function registerImageGenTool(
         out_path: {
           type: "string",
           description:
-            "Optional PNG output path. Relative paths resolve under the workspace; absolute paths are accepted. Defaults to .reasonix/generated-images/<slug>-<timestamp>.png.",
+            "Optional PNG output path (relative or absolute). Defaults to .reasonix/generated-images/<slug>-<timestamp>.png.",
         },
       },
       required: ["prompt"],

@@ -12,6 +12,7 @@ import {
 } from "../src/code/prompt.js";
 import { PROJECT_MEMORY_MAX_CHARS } from "../src/memory/project.js";
 import { projectHash } from "../src/memory/user.js";
+import { estimateRequestTokens, toolSpecTokens } from "../src/tokenizer.js";
 import type { ToolRegistry } from "../src/tools.js";
 import { MAX_TOOL_SPEC_BYTES, specBytes, toolSpecBytes } from "../src/tools/spec-budget.js";
 import { registerAllBuiltins } from "./support/full-toolset.js";
@@ -25,6 +26,10 @@ const SYSTEM_PROMPT_BUDGET_COMPOSED = 26_500;
 const COMPOSED_PROMPT_BUDGET_FULL = 73_500;
 /** Full code-mode tool spec list — the same ceiling the runtime bridge enforces. */
 const TOOL_LIST_BUDGET = MAX_TOOL_SPEC_BYTES;
+/** Token ceilings use the same bounded estimate the loop uses for its budget math. */
+const SYSTEM_PROMPT_TOKEN_BUDGET = 4_300;
+const TOOL_LIST_TOKEN_BUDGET = 10_000;
+const REQUEST_TOKEN_BUDGET = 14_000;
 /** Every built-in tools module registers in the shared helper. A new tool must land there. */
 const EXPECTED_MIN_TOOLS = 51;
 
@@ -79,6 +84,21 @@ describe("prompt budget — cache prefix size regression net", () => {
         );
       }
       expect(total).toBeLessThanOrEqual(TOOL_LIST_BUDGET);
+    });
+  });
+
+  it("system prompt and tool list stay under their token budgets", async () => {
+    const baseTokens = estimateRequestTokens([{ role: "system", content: CODE_SYSTEM_PROMPT }], []);
+    expect(baseTokens).toBeLessThanOrEqual(SYSTEM_PROMPT_TOKEN_BUDGET);
+    await withToolset((tools) => {
+      const specs = tools.specs();
+      const specTokens = toolSpecTokens(specs);
+      expect(specTokens).toBeLessThanOrEqual(TOOL_LIST_TOKEN_BUDGET);
+      const requestTokens = estimateRequestTokens(
+        [{ role: "system", content: CODE_SYSTEM_PROMPT }],
+        specs,
+      );
+      expect(requestTokens).toBeLessThanOrEqual(REQUEST_TOKEN_BUDGET);
     });
   });
 

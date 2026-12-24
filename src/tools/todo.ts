@@ -13,7 +13,7 @@ export interface TodoToolOptions {
 }
 
 const DESCRIPTION =
-  "In-session task tracker for 3+ step work. NOT a plan: no approval gate, no checkpoint, no files touched. Each call REPLACES the entire list (set semantics): pass the FULL list. Exactly one item may be in_progress at a time; flip to completed the moment that step's done. Pass `[]` to clear. For approval gates use submit_plan; for branching choices use ask_choice.";
+  "In-session task tracker for 3+ step work. NOT a plan: no approval gate, checkpoint, or file changes. Each call REPLACES the list: pass the FULL list. At most one item may be in_progress; flip to completed when done. Pass `[]` to clear. For approval gates use submit_plan; for choices use ask_choice.";
 
 function validateTodos(raw: unknown): TodoItem[] {
   if (!Array.isArray(raw)) {

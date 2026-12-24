@@ -17,6 +17,7 @@ import {
   prepareSpawn,
   smartDecodeOutput,
 } from "./shell.js";
+import { clipConsoleOutput } from "./shell/console-output.js";
 import { baseSpawnOptions } from "./shell/spawn-options.js";
 
 export type ChainOp = "|" | "||" | "&&" | ";";
@@ -277,6 +278,8 @@ export function chainAllowed(
 export interface ChainResult {
   exitCode: number | null;
   output: string;
+  rawOutput?: string;
+  captureTruncated?: boolean;
   truncated: boolean;
   totalOutputBytes: number;
   durationMs: number;
@@ -367,25 +370,30 @@ export async function runChain(chain: CommandChain, opts: RunChainOptions): Prom
   }
   live?.end();
   const output = buf.toString();
-  const truncated =
-    output.length > opts.maxOutputChars || recoveryCapture.totalBytes > buf.byteLength;
+  const captureDropped = recoveryCapture.totalBytes > buf.byteLength;
+  const wouldClip = output.length > opts.maxOutputChars || captureDropped;
   const recoveryResult = recoveryCapture.finish(
     opts.commandLabel,
     shouldPersistOutputRecovery(
       recoveryCapture.totalBytes,
-      truncated,
+      wouldClip,
       lastExit,
       opts.preserveOutput,
     ),
     opts.outputRecovery,
   );
-  const preview = truncated
-    ? `${output.slice(0, opts.maxOutputChars)}\n\n[… ${Math.max(0, recoveryCapture.totalBytes - Buffer.byteLength(output.slice(0, opts.maxOutputChars)))} output bytes omitted from preview …]`
-    : output;
+  const clipped = clipConsoleOutput(output, opts.maxOutputChars, {
+    failed: lastExit !== 0 || timedOut || aborted,
+  });
+  const preview = captureDropped
+    ? `${clipped.text}\n\n[… ${Math.max(0, recoveryCapture.totalBytes - buf.byteLength)} output bytes omitted by capture ceiling …]`
+    : clipped.text;
   return {
     exitCode: lastExit,
     output: preview,
-    truncated,
+    rawOutput: output,
+    captureTruncated: captureDropped,
+    truncated: clipped.truncated || captureDropped,
     totalOutputBytes: recoveryCapture.totalBytes,
     durationMs: Date.now() - opts.startedAt,
     timedOut,

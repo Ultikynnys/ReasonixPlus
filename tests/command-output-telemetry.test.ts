@@ -67,7 +67,50 @@ describe("command output telemetry", () => {
       recoveryAvailable: 1,
       byFamily: { vitest: 1, typescript: 1 },
       byMode: { filtered: 1, degraded: 1, passthrough: 0 },
+      preCapTokens: 270,
+      filteredTokens: 47,
+      filterSavingsTokens: 225,
+      semanticSavingsTokens: 225,
+      genericSavingsTokens: 0,
+      truncationSavingsTokens: 0,
+      truncated: 0,
+      captureTruncated: 0,
+      filterAttempted: 0,
+      byFilterKind: { semantic: 2, generic: 0, none: 0 },
+      genericReductions: 0,
+      filterOmitted: 0,
+      ansiCharsRemoved: 0,
+      progressFramesRemoved: 0,
+      recoveryBytes: 0,
+      recoveryTotalBytes: 0,
     });
+  });
+
+  it("attributes legacy passthrough savings to truncation and ignores invalid filter kinds", () => {
+    appendCommandOutputMetric(
+      {
+        timestamp: new Date(1).toISOString(),
+        commandFamily: "node",
+        mode: "passthrough",
+        rawChars: 400,
+        shownChars: 160,
+        rawTokens: 100,
+        shownTokens: 40,
+        durationMs: 3,
+        exitCode: 0,
+        recoveryAvailable: false,
+        recoveryComplete: null,
+        filterKind: "invalid" as never,
+      },
+      path,
+    );
+    const summary = summarizeCommandOutputMetrics(path);
+    expect(summary.commands).toBe(1);
+    expect(summary.byFilterKind).toEqual({ semantic: 0, generic: 0, none: 1 });
+    expect(summary.filterSavingsTokens).toBe(0);
+    expect(summary.semanticSavingsTokens).toBe(0);
+    expect(summary.genericSavingsTokens).toBe(0);
+    expect(summary.truncationSavingsTokens).toBe(60);
   });
 
   it("scopes a since-windowed summary to metrics appended inside that window", () => {
@@ -133,8 +176,127 @@ describe("command output telemetry", () => {
       recoveryAvailable: 0,
       byFamily: { typescript: 1 },
       byMode: { filtered: 1, degraded: 0, passthrough: 0 },
+      preCapTokens: 100,
+      filteredTokens: 10,
+      filterSavingsTokens: 90,
+      semanticSavingsTokens: 90,
+      genericSavingsTokens: 0,
+      truncationSavingsTokens: 0,
+      truncated: 0,
+      captureTruncated: 0,
+      filterAttempted: 0,
+      byFilterKind: { semantic: 1, generic: 0, none: 0 },
+      genericReductions: 0,
+      filterOmitted: 0,
+      ansiCharsRemoved: 0,
+      progressFramesRemoved: 0,
+      recoveryBytes: 0,
+      recoveryTotalBytes: 0,
     });
     // Boundary is inclusive: a metric stamped exactly at `since` belongs.
     expect(summarizeCommandOutputMetrics(path, { since: 1_000 }).commands).toBe(2);
+  });
+
+  it("separates semantic, generic, and truncation savings", () => {
+    appendCommandOutputMetric(
+      {
+        timestamp: new Date(1_000).toISOString(),
+        commandFamily: "vitest",
+        mode: "filtered",
+        rawChars: 1000,
+        shownChars: 300,
+        rawTokens: 200,
+        shownTokens: 80,
+        preCapChars: 1000,
+        preCapTokens: 210,
+        filteredChars: 300,
+        filteredTokens: 80,
+        filterAttempted: true,
+        filterKind: "semantic",
+        filterOmitted: true,
+        truncated: false,
+        ansiCharsRemoved: 3,
+        progressFramesRemoved: 2,
+        recoveryBytes: 1000,
+        recoveryTotalBytes: 1200,
+        durationMs: 10,
+        exitCode: 1,
+        recoveryAvailable: true,
+        recoveryComplete: true,
+      },
+      path,
+    );
+    appendCommandOutputMetric(
+      {
+        timestamp: new Date(2_000).toISOString(),
+        commandFamily: "node",
+        mode: "filtered",
+        rawChars: 800,
+        shownChars: 200,
+        rawTokens: 150,
+        shownTokens: 50,
+        preCapChars: 800,
+        preCapTokens: 150,
+        filteredChars: 200,
+        filteredTokens: 50,
+        filterAttempted: true,
+        filterKind: "generic",
+        genericReduction: true,
+        filterOmitted: true,
+        truncated: false,
+        ansiCharsRemoved: 20,
+        progressFramesRemoved: 5,
+        durationMs: 8,
+        exitCode: 0,
+        recoveryAvailable: false,
+        recoveryComplete: null,
+      },
+      path,
+    );
+    appendCommandOutputMetric(
+      {
+        timestamp: new Date(3_000).toISOString(),
+        commandFamily: "node",
+        mode: "passthrough",
+        rawChars: 1200,
+        shownChars: 400,
+        rawTokens: 300,
+        shownTokens: 100,
+        preCapChars: 1200,
+        preCapTokens: 300,
+        filteredChars: 1200,
+        filteredTokens: 300,
+        filterAttempted: true,
+        filterKind: "none",
+        truncated: true,
+        captureTruncated: true,
+        durationMs: 5,
+        exitCode: 0,
+        recoveryAvailable: false,
+        recoveryComplete: null,
+      },
+      path,
+    );
+
+    const summary = summarizeCommandOutputMetrics(path);
+    expect(summary.rawTokens).toBe(650);
+    expect(summary.shownTokens).toBe(230);
+    expect(summary.reducedTokens).toBe(420);
+    expect(summary.preCapTokens).toBe(660);
+    expect(summary.filteredTokens).toBe(430);
+    expect(summary.filterSavingsTokens).toBe(220);
+    expect(summary.semanticSavingsTokens).toBe(120);
+    expect(summary.genericSavingsTokens).toBe(100);
+    expect(summary.truncationSavingsTokens).toBe(200);
+    expect(summary.truncated).toBe(1);
+    expect(summary.captureTruncated).toBe(1);
+    expect(summary.filterAttempted).toBe(3);
+    expect(summary.byFilterKind).toEqual({ semantic: 1, generic: 1, none: 1 });
+    expect(summary.genericReductions).toBe(1);
+    expect(summary.filterOmitted).toBe(2);
+    expect(summary.ansiCharsRemoved).toBe(23);
+    expect(summary.progressFramesRemoved).toBe(7);
+    expect(summary.recoveryBytes).toBe(1000);
+    expect(summary.recoveryTotalBytes).toBe(1200);
   });
 });

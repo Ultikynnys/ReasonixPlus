@@ -8,6 +8,7 @@ import {
   cleanupOutputRecovery,
   markOutputRecoveryRead,
   outputRecoveryDir,
+  persistOutputRecoveryText,
   readOutputRecoveryMetadata,
   shouldPersistOutputRecovery,
 } from "../src/tools/output-recovery.js";
@@ -43,6 +44,13 @@ describe("OutputRecoveryCapture", () => {
     expect(readFileSync(textPath)).toEqual(Buffer.from("hello 世界\n"));
     expect(gunzipSync(readFileSync(gzipPath))).toEqual(Buffer.from("hello 世界\n"));
     expect(result.ref.complete).toBe(true);
+  });
+
+  it("persists a raw body on demand after a later filter omits material", () => {
+    const result = persistOutputRecoveryText(rootDir, "filtered", "raw stdout\n");
+    expect(result?.ok).toBe(true);
+    if (!result?.ok) return;
+    expect(readFileSync(resolve(rootDir, result.ref.path), "utf8")).toBe("raw stdout\n");
   });
 
   it("deduplicates identical content", () => {

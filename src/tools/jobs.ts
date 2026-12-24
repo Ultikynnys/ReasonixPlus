@@ -2,9 +2,11 @@
 
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
 import * as pathMod from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { capWithMarker } from "@reasonix/core-utils";
 import { killProcessTree } from "./process-tree.js";
 import { detectShellOperator, prepareSpawn, tokenizeCommand } from "./shell.js";
+import { reduceConsoleOutput } from "./shell/console-output.js";
 import { type RunCommandResult, runCommand } from "./shell/exec.js";
 import { baseSpawnOptions } from "./shell/spawn-options.js";
 
@@ -17,6 +19,8 @@ const PERSISTENT_OUTPUT_CAP_BYTES = 1024 * 1024; // 1 MB
  *  and wait_for_job's latestOutput. Keeps a dense console from saturating context;
  *  page the full ring in bounded chunks with `since` / `tailLines`. */
 export const DEFAULT_READ_MAX_CHARS = 32_000;
+/** Startup previews are tails, not full reads: keep the banner and first errors small. */
+export const DEFAULT_STARTUP_PREVIEW_CHARS = 4_000;
 
 /** First match cuts startup wait short; conservative patterns — a false negative costs a real stall. */
 const READY_SIGNALS: ReadonlyArray<RegExp> = [
@@ -60,6 +64,8 @@ export interface JobStartResult {
   readyMatched: boolean;
   /** Preview of combined stdout+stderr accumulated during the wait. */
   preview: string;
+  /** Cursor at the end of the preview; the next default read starts after it. */
+  nextCursor: number;
   /** If the child exited during the wait, its exit code; else null. */
   exitCode: number | null;
 }
@@ -143,6 +149,8 @@ export class JobRegistry {
         startedAt: Date.now(),
         exitCode: null,
         output: `[spawn failed] ${(err as Error).message}`,
+        outputStart: 0,
+        deliveredCursor: `[spawn failed] ${(err as Error).message}`.length,
         totalBytesWritten: 0,
         running: false,
         spawnError: (err as Error).message,
@@ -161,6 +169,7 @@ export class JobRegistry {
         stillRunning: false,
         readyMatched: false,
         preview: job.output,
+        nextCursor: jobEndCursor(job),
         exitCode: null,
       };
     }
@@ -181,6 +190,8 @@ export class JobRegistry {
       startedAt: Date.now(),
       exitCode: null,
       output: "",
+      outputStart: 0,
+      deliveredCursor: 0,
       totalBytesWritten: 0,
       running: true,
       persistent: opts.persistent === true,
@@ -203,18 +214,18 @@ export class JobRegistry {
     // bounds the per-chunk regex cost regardless of total output.
     let recentForReady = "";
     const READY_WINDOW = 1024;
-    const onData = (chunk: Buffer | string) => {
-      const s = chunk.toString();
-      job.totalBytesWritten += s.length;
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
+    let decodersFlushed = false;
+    const append = (s: string) => {
+      if (!s) return;
       job.output += s;
       if (job.output.length > maxBytes) {
-        // Drop the oldest bytes, but keep a marker so the model can see
-        // output was truncated. Trim on a rough line boundary to avoid
-        // chopping a line mid-sentence.
         const overflow = job.output.length - maxBytes;
         const cut = job.output.indexOf("\n", overflow);
-        const start = cut >= 0 ? cut + 1 : overflow;
-        job.output = `[… older output dropped …]\n${job.output.slice(start)}`;
+        const drop = cut >= 0 ? cut + 1 : overflow;
+        job.output = job.output.slice(drop);
+        job.outputStart += drop;
       }
       if (!readyMatched) {
         recentForReady = (recentForReady + s).slice(-READY_WINDOW);
@@ -232,8 +243,18 @@ export class JobRegistry {
         for (const wake of waiters) wake();
       }
     };
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
+    const onData = (decoder: StringDecoder, chunk: Buffer | string) => {
+      job.totalBytesWritten += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+      append(typeof chunk === "string" ? chunk : decoder.write(chunk));
+    };
+    const flushDecoders = () => {
+      if (decodersFlushed) return;
+      decodersFlushed = true;
+      append(stdoutDecoder.end());
+      append(stderrDecoder.end());
+    };
+    child.stdout?.on("data", (chunk: Buffer | string) => onData(stdoutDecoder, chunk));
+    child.stderr?.on("data", (chunk: Buffer | string) => onData(stderrDecoder, chunk));
     child.on("error", (err) => {
       job.running = false;
       job.spawnError = err.message;
@@ -253,7 +274,10 @@ export class JobRegistry {
       this.maybeCleanup();
     };
     child.on("exit", settleClosed);
-    child.on("close", settleClosed);
+    child.on("close", (code) => {
+      flushDecoders();
+      settleClosed(code);
+    });
 
     const onAbort = () => this.stop(id, { graceMs: 100, reason: "cancelled" });
     // Merge the turn abort signal with the per-tool-call cancel signal so
@@ -275,41 +299,39 @@ export class JobRegistry {
     ]);
     if (timer) clearTimeout(timer);
 
+    const endCursor = jobEndCursor(job);
+    const preview = capJobOutput(
+      reduceConsoleOutput(job.output).output,
+      DEFAULT_STARTUP_PREVIEW_CHARS,
+      "tail",
+    );
+    job.deliveredCursor = endCursor;
     return {
       jobId: id,
       pid: job.pid,
       stillRunning: job.running,
       readyMatched,
-      preview: capJobOutput(job.output, DEFAULT_READ_MAX_CHARS, "tail"),
+      preview,
+      nextCursor: endCursor,
       exitCode: job.exitCode,
     };
   }
 
   read(
     id: number,
-    opts: { since?: number; tailLines?: number; maxChars?: number } = {},
+    opts: { since?: number; tailLines?: number; maxChars?: number; delta?: boolean } = {},
   ): JobReadResult | null {
     const job = this.jobs.get(id);
     if (!job) return null;
-    const full = job.output;
+    const endCursor = jobEndCursor(job);
     const maxChars = opts.maxChars ?? DEFAULT_READ_MAX_CHARS;
-    let slice = full;
-    let keep: "head" | "tail" = "tail";
-    let fromByte = 0;
-    if (typeof opts.since === "number" && opts.since >= 0 && opts.since < full.length) {
-      slice = full.slice(opts.since);
-      keep = "head";
-      fromByte = opts.since;
-    }
-    if (typeof opts.tailLines === "number" && opts.tailLines > 0) {
-      const lines = slice.split("\n");
-      slice = lines.slice(Math.max(0, lines.length - opts.tailLines)).join("\n");
-      keep = "tail";
-    }
-    const nextSince = keep === "head" ? fromByte + Math.min(slice.length, maxChars) : undefined;
-    return {
-      output: capJobOutput(slice, maxChars, keep, nextSince),
-      byteLength: full.length,
+    const explicitSince = typeof opts.since === "number" && opts.since >= 0;
+    const useDelta = opts.delta === true && !explicitSince;
+    const cursorMode = explicitSince || useDelta;
+    const result = (output: string, nextCursor: number): JobReadResult => ({
+      output,
+      byteLength: endCursor,
+      nextCursor,
       running: job.running,
       exitCode: job.exitCode,
       command: job.command,
@@ -317,7 +339,41 @@ export class JobRegistry {
       spawnError: job.spawnError,
       persistent: job.persistent,
       stopReason: job.stopReason,
-    };
+    });
+
+    if (!cursorMode) {
+      let text = reduceConsoleOutput(job.output).output;
+      if (typeof opts.tailLines === "number" && opts.tailLines > 0) {
+        const lines = text.split("\n");
+        text = lines.slice(Math.max(0, lines.length - opts.tailLines)).join("\n");
+      }
+      return result(capJobOutput(text, maxChars, "tail"), endCursor);
+    }
+
+    const requested = explicitSince ? (opts.since ?? 0) : job.deliveredCursor;
+    const from = Math.min(Math.max(requested, 0), endCursor);
+    const raw = rawSince(job, from);
+    const effectiveFrom = raw.dropped ? job.outputStart : from;
+    let nextCursor: number;
+    let output: string;
+
+    if (typeof opts.tailLines === "number" && opts.tailLines > 0) {
+      const lines = raw.slice.split("\n");
+      const kept = lines.slice(Math.max(0, lines.length - opts.tailLines)).join("\n");
+      output = capJobOutput(reduceConsoleOutput(kept).output, maxChars, "tail");
+      nextCursor = endCursor;
+    } else {
+      const truncated = raw.slice.length > maxChars;
+      const rawPrefix = truncated ? raw.slice.slice(0, maxChars) : raw.slice;
+      nextCursor = effectiveFrom + rawPrefix.length;
+      const reduced = reduceConsoleOutput(rawPrefix).output;
+      output = truncated
+        ? `${reduced}\n\n[... ${raw.slice.length - rawPrefix.length} chars omitted: continue with since=${nextCursor} ...]`
+        : capJobOutput(reduced, maxChars, "head", nextCursor);
+    }
+    if (raw.dropped) output = `[... earlier output dropped before cursor ...]\n${output}`;
+    if (opts.delta) job.deliveredCursor = Math.max(job.deliveredCursor, nextCursor);
+    return result(output, nextCursor);
   }
 
   async waitForJob(
@@ -332,17 +388,23 @@ export class JobRegistry {
     const job = this.jobs.get(id);
     if (!job) return null;
     if (!job.running) {
+      const endCursor = jobEndCursor(job);
       return {
         exited: true,
         exitCode: job.exitCode,
-        latestOutput: capJobOutput(job.output, DEFAULT_READ_MAX_CHARS, "tail"),
+        latestOutput: capJobOutput(
+          reduceConsoleOutput(job.output).output,
+          DEFAULT_READ_MAX_CHARS,
+          "tail",
+        ),
+        nextCursor: endCursor,
         stopReason: job.stopReason,
       };
     }
 
     const timeoutMs = Math.max(0, Math.min(300_000, opts.timeoutMs ?? 5_000));
     const waitFor = opts.waitFor ?? "exit";
-    const startOutput = job.output;
+    const startCursor = jobEndCursor(job);
 
     const racers: Promise<void>[] = [job.closedPromise];
     let wakeOutput: (() => void) | null = null;
@@ -373,14 +435,19 @@ export class JobRegistry {
     if (timer) clearTimeout(timer);
     if (wakeOutput) job.outputWaiters.delete(wakeOutput);
 
+    const raw = rawSince(job, startCursor);
+    let latestOutput = capJobOutput(
+      reduceConsoleOutput(raw.slice).output,
+      DEFAULT_READ_MAX_CHARS,
+      "tail",
+    );
+    if (raw.dropped)
+      latestOutput = `[... earlier output dropped before cursor ...]\n${latestOutput}`;
     return {
       exited: !job.running,
       exitCode: job.exitCode,
-      latestOutput: capJobOutput(
-        latestOutputSince(startOutput, job.output),
-        DEFAULT_READ_MAX_CHARS,
-        "tail",
-      ),
+      latestOutput,
+      nextCursor: jobEndCursor(job),
       stopReason: job.stopReason,
     };
   }
@@ -413,6 +480,8 @@ export class JobRegistry {
       startedAt: Date.now(),
       exitCode: null,
       output: "",
+      outputStart: 0,
+      deliveredCursor: 0,
       totalBytesWritten: 0,
       running: true,
       persistent: false,
@@ -429,8 +498,12 @@ export class JobRegistry {
     const signal = mergeSignals(opts.signal, cancel.signal);
     const pushOutput = (text: string) => {
       job.output += text;
-      job.totalBytesWritten += text.length;
-      if (job.output.length > 1024 * 1024) job.output = job.output.slice(-1024 * 1024);
+      job.totalBytesWritten += Buffer.byteLength(text);
+      if (job.output.length > 1024 * 1024) {
+        const drop = job.output.length - 1024 * 1024;
+        job.output = job.output.slice(drop);
+        job.outputStart += drop;
+      }
       opts.onOutput?.(text);
     };
     try {
@@ -447,7 +520,9 @@ export class JobRegistry {
           });
       if (opts.run) {
         job.output = result.output;
-        job.totalBytesWritten = result.totalOutputBytes ?? result.output.length;
+        job.outputStart = 0;
+        job.deliveredCursor = 0;
+        job.totalBytesWritten = result.totalOutputBytes ?? Buffer.byteLength(result.output);
       }
       job.exitCode = result.exitCode;
       job.running = false;
@@ -582,7 +657,7 @@ export class JobRegistry {
           /* ignore */
         }
     }
-    const allClose = Promise.all(runningJobs.map((j) => j.readyPromise));
+    const allClose = Promise.all(runningJobs.map((j) => j.closedPromise));
     const elapsed = () => Date.now() - start;
     // Grace window: give well-behaved apps time to clean up, capped at
     // half the deadline so we always leave room for a SIGKILL pass +
@@ -641,6 +716,10 @@ export class JobRegistry {
 }
 
 interface InternalJob extends JobRecord {
+  /** Absolute stream cursor of the first character still retained in `output`. */
+  outputStart: number;
+  /** Cursor already delivered through the startup preview or a delta read. */
+  deliveredCursor: number;
   /** Underlying Node child process. Null for foreground runCommand jobs. */
   child: ChildProcess | null;
   /** Cancellation source for foreground runCommand jobs. */
@@ -658,8 +737,10 @@ interface InternalJob extends JobRecord {
 
 export interface JobReadResult {
   output: string;
-  /** Total bytes ever in the buffer (pre-slice). Caller passes back as `since`. */
+  /** Cursor at the end of the retained buffer; legacy callers pass it back as `since`. */
   byteLength: number;
+  /** Opaque cursor after this read. Pass it back as `since` to continue. */
+  nextCursor: number;
   running: boolean;
   exitCode: number | null;
   command: string;
@@ -674,6 +755,8 @@ export interface JobWaitResult {
   exited: boolean;
   exitCode: number | null;
   latestOutput: string;
+  /** Opaque cursor after this wait's output. */
+  nextCursor: number;
   /** Why the job was force-stopped, when it was killed rather than exiting. */
   stopReason?: JobStopReason;
 }
@@ -709,8 +792,15 @@ function capJobOutput(
   return capWithMarker(text, maxChars, { keep, hint }).text;
 }
 
-function latestOutputSince(before: string, after: string): string {
-  if (!before) return after;
-  if (after.startsWith(before)) return after.slice(before.length);
-  return after;
+function jobEndCursor(job: InternalJob): number {
+  return job.outputStart + job.output.length;
+}
+
+function rawSince(job: InternalJob, cursor: number): { slice: string; dropped: boolean } {
+  const endCursor = jobEndCursor(job);
+  if (cursor >= endCursor) return { slice: "", dropped: false };
+  if (cursor <= job.outputStart) {
+    return { slice: job.output, dropped: cursor < job.outputStart };
+  }
+  return { slice: job.output.slice(cursor - job.outputStart), dropped: false };
 }

@@ -33,6 +33,10 @@ export interface ToolCallContext extends PauseAskContext {
   images?: readonly string[];
   /** Project root the turn is running in — for resolving relative paths. */
   rootDir?: string;
+  /** Per-result token budget the loop will enforce after dispatch. Tools can size
+   *  their own output to this budget instead of returning a fat result that is
+   *  silently clipped by ToolRegistry. */
+  maxResultTokens?: number;
 }
 
 export interface ToolDefinition<A = any, R = any> {
@@ -55,6 +59,8 @@ export interface ToolDefinition<A = any, R = any> {
   stormExempt?: boolean;
   /** When true, skip saving full result to disk on truncation. Use for tools that might leak secrets (get_env) or return trivial data. */
   skipTruncationSave?: boolean;
+  /** Default true. Set false for a dispatchable alias that ships only when a provider explicitly requires it. */
+  advertise?: boolean;
   fn: (args: A, ctx?: ToolCallContext) => R | Promise<R>;
 }
 
@@ -257,13 +263,23 @@ export class ToolRegistry {
     };
   }
 
-  specs(): ToolSpec[] {
+  private collectSpecs(includeHidden: boolean): ToolSpec[] {
     const out: ToolSpec[] = [];
-    for (const name of this._tools.keys()) {
+    for (const [name, tool] of this._tools) {
+      if (!includeHidden && tool.advertise === false) continue;
       const spec = this.specOf(name);
       if (spec) out.push(spec);
     }
     return out;
+  }
+
+  specs(): ToolSpec[] {
+    return this.collectSpecs(false);
+  }
+
+  /** Specs for every registered tool, including aliases hidden from normal advertisement. */
+  allSpecs(): ToolSpec[] {
+    return this.collectSpecs(true);
   }
 
   async dispatch(
@@ -415,6 +431,7 @@ export class ToolRegistry {
         readTracker: opts.readTracker,
         images: opts.images,
         rootDir: opts.rootDir,
+        maxResultTokens: opts.maxResultTokens,
       });
       // A content-parts array (e.g. see_image returning an image_url part so a
       // vision model receives the actual pixels) flows through unchanged — it

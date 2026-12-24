@@ -837,20 +837,20 @@ export function registerSubagentTool(
   parentRegistry.register({
     name: SUBAGENT_TOOL_NAME,
     parallelSafe: true,
-    description: `Run one subtask in an isolated subagent and get back only its final answer. It shares your sandbox, safety rules and run settings, but has none of your conversation: put everything it needs in 'task', including what to check and what the answer must contain. ${DELEGATION_TRIGGER} ${DELEGATION_WAVE_RULE}`,
+    description: `Run one subtask in an isolated subagent and return only its final answer. It shares your sandbox, safety rules and run settings but sees none of your conversation, so put everything needed in 'task'. ${DELEGATION_TRIGGER} ${DELEGATION_WAVE_RULE}`,
     parameters: {
       type: "object",
       properties: {
         task: {
           type: "string",
           description:
-            "The complete instruction for the subagent: what to do, the files or symbols involved, and what the final answer must contain. It sees nothing else of this conversation.",
+            "Complete instruction: what to do, files/symbols involved, and what the final answer must contain.",
         },
         tools: {
           type: "array",
           items: { type: "string" },
           description:
-            "Optional tool whitelist for this subtask, e.g. ['read_file','search_content'], or ['ghidra_*'] for a whole MCP server. Omit to give the subagent every tool you have, minus delegation and plan tools.",
+            "Optional tool whitelist, e.g. ['read_file','search_content'] or ['ghidra_*'] for a server. Omit for all tools except delegation and plan tools.",
         },
       },
       required: ["task"],
@@ -951,7 +951,7 @@ export function forkRegistryExcluding(
   exclude: ReadonlySet<string>,
 ): ToolRegistry {
   const child = new ToolRegistry({ rateLimit: parent.rateLimitPolicy });
-  for (const spec of parent.specs()) {
+  for (const spec of parent.allSpecs()) {
     const name = spec.function.name;
     if (exclude.has(name)) continue;
     const def = parent.get(name);
@@ -973,7 +973,7 @@ export function forkRegistryWithAllowList(
   alsoExclude: ReadonlySet<string>,
 ): ToolRegistry {
   const child = new ToolRegistry({ rateLimit: parent.rateLimitPolicy });
-  for (const spec of parent.specs()) {
+  for (const spec of parent.allSpecs()) {
     const name = spec.function.name;
     if (alsoExclude.has(name)) continue;
     if (!allowListCovers(allow, name)) continue;

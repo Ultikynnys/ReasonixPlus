@@ -10,11 +10,16 @@ import {
   type RuleScope,
   askUser,
 } from "../core/pause-gate.js";
-import { appendCommandOutputMetric, estimateOutputTokens } from "../telemetry/command-output.js";
+import {
+  type OutputFilterKind,
+  appendCommandOutputMetric,
+  estimateOutputTokens,
+} from "../telemetry/command-output.js";
 import type { ToolRegistry } from "../tools.js";
 import { ToolControlFlowError } from "./control-flow-error.js";
 import { JobRegistry, mergeSignals } from "./jobs.js";
-import type { OutputRecoveryLimits } from "./output-recovery.js";
+import { type OutputRecoveryLimits, persistOutputRecoveryText } from "./output-recovery.js";
+import { clipConsoleOutput, reduceConsoleOutput } from "./shell/console-output.js";
 import {
   DEFAULT_MAX_OUTPUT_CHARS,
   DEFAULT_TIMEOUT_SEC,
@@ -241,7 +246,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
   registry.register({
     name: "run_command",
     description:
-      'Run a shell command in the project root; returns combined stdout+stderr. Allowlisted read-only / test / lint / typecheck commands run immediately; mutating / network / install commands gate on user confirmation.\n\nDO NOT use run_command for file operations: use write_file, edit_file, multi_edit, copy_file, move_file, or delete_file instead. Shell utilities (echo, cp, sed, cat, tee, perl, python -c, etc.) bypass validation, lack rollback, and will trigger user confirmation gates that waste turns.\n\nNEVER use run_command to pass time: no sleep hacks (`ping -n N 127.0.0.1`, `timeout /t N`, `Start-Sleep`, `sleep N`). For a mid-turn pause call the `wait` tool; for waiting on a running process call `wait_for_job`.\n\nNo real shell: argv parsed natively for cross-platform parity:\n• Supported: chains `|`/`||`/`&&`/`;` (each segment allowlist-checked) and file redirects `>`/`>>`/`<`/`2>`/`2>>`/`2>&1`/`&>`.\n• Rejected: background `&`, heredoc `<<`, `$(…)`, subshells, `$VAR` expansion, glob expansion. Quote operator chars as literals (`grep "a|b" file`).\n• The working directory is fixed to the project root; `cd` is rejected in chains. Run generated scripts by project-relative path and pass input/data paths explicitly. If a command genuinely requires another working directory, use run_background with `cwd`, then wait_for_job, even for a short command. For package tools, use `npm --prefix <dir>`, `git -C <dir>`, `cargo -C <dir>`.\n• Filter at source: `grep -c` / `wc -l` / narrower paths over unbounded dumps.',
+      "Run a shell command in the project root; returns combined stdout+stderr. Read-only / test / lint / typecheck commands run when allowlisted; mutating / network / install commands gate on user confirmation.\n\nUse write_file, edit_file, multi_edit, copy_file, move_file or delete_file for file operations, not shell utilities (they bypass validation, have no rollback, and add confirmation gates).\n\nDo not sleep with shell commands; call `wait` for a pause or `wait_for_job` for a process.\n\nNo real shell: argv is parsed natively. Supported: chains `|` `||` `&&` `;` (each segment allowlist-checked) and redirects `>` `>>` `<` `2>` `2>>` `2>&1` `&>`. Rejected: background `&`, heredoc `<<`, `$(...)`, subshells, `$VAR` expansion, glob expansion. Quote operator chars literally. The working directory is fixed to the project root; `cd` is rejected in chains. Run generated scripts by project-relative path and pass input/data paths explicitly. If another directory is required, use run_background with `cwd`, then wait_for_job, even for a short command. Package tools accept `npm --prefix <dir>`, `git -C <dir>`, `cargo -C <dir>`. Filter at source (`grep -c`, `wc -l`, narrower paths).",
     // Read-only gate: allowlisted commands pass (git status, cargo check,
     // ls, grep …) so Read only can still investigate. Anything that would
     // otherwise trigger a confirmation prompt counts as "not read-only"
@@ -261,8 +266,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
       properties: {
         command: {
           type: "string",
-          description:
-            "Full command line. Quoting + chain/redirect rules per the top-level description.",
+          description: "Full command line; quoting and chain/redirect rules above.",
         },
         timeoutSec: {
           type: "integer",
@@ -271,12 +275,12 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         elevate: {
           type: "boolean",
           description:
-            "Windows only. Run the command with administrator rights. Requires Reasonix+ to be running as an administrator and elevation to be enabled in Settings → Tools. Elevated runs are always re-confirmed and can never be allowlisted.",
+            "Windows only. Run elevated (requires Reasonix+ running as administrator and elevation enabled in Settings > Tools). Always re-confirmed; never allowlisted.",
         },
         persistent: {
           type: "boolean",
           description:
-            "Spawn as a workspace-scoped job that survives Stop / New chat / turn-abort: it appears in the Jobs panel and stays alive until you close it (`stop_job`) or the workspace/app closes. Runs as a single process (no chain operators / elevation). Default false.",
+            "Workspace-scoped job survives Stop / New chat / turn-abort; close with `stop_job` or workspace close. Single process only (no chains / elevation). Default false.",
         },
       },
       required: ["command"],
@@ -345,7 +349,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
       if (elevate) {
         // Validate parseability before elevating (unclosed quotes etc.), then
         // run through the same Jobs registry as every other shell command.
-        tokenizeCommand(cmd);
+        const elevatedArgv = tokenizeCommand(cmd);
         const { result: elevatedResult } = await jobs.runForeground(cmd, {
           cwd: rootDir,
           timeoutSec: effectiveTimeout,
@@ -365,11 +369,20 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
               isElevated: opts.isElevated,
             }),
         });
-        const stopReason = shellStopReason(ctx, elevatedResult);
+        const finalized = finalizeShellCommandResult({
+          argv: elevatedArgv,
+          rawResult: elevatedResult,
+          rootDir,
+          cmd,
+          maxOutputChars,
+          outputFiltering: opts.outputFiltering !== false,
+          outputRecovery: opts.outputRecovery,
+        });
+        const stopReason = shellStopReason(ctx, finalized.result);
         if (stopReason !== null) {
-          return forceStoppedResult(elevatedResult, stopReason);
+          return forceStoppedResult(finalized.result, stopReason);
         }
-        return `[elevated]\n${formatCommandResult(cmd, elevatedResult)}`;
+        return `[elevated]\n${formatCommandResult(cmd, finalized.result)}`;
       }
 
       const argv = tokenizeCommand(cmd);
@@ -384,18 +397,54 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         onJobsChanged: opts.onJobsChanged,
         onOutput,
       });
-      const filtered = applyOutputFilter(argv, rawResult, opts.outputFiltering !== false);
-      const result = exposeRecoveryWhenNeeded(filtered.result, filtered.filter);
+      const finalized = finalizeShellCommandResult({
+        argv,
+        rawResult,
+        rootDir,
+        cmd,
+        maxOutputChars,
+        outputFiltering: opts.outputFiltering !== false,
+        outputRecovery: opts.outputRecovery,
+      });
+      const { result, filter, rawText, filteredText } = finalized;
       if (opts.outputTelemetry !== false) {
         try {
+          const rawTokens = estimateOutputTokens(rawText);
+          const filteredTokens = estimateOutputTokens(filteredText);
+          const noise = filter.reduction ?? reduceConsoleOutput(rawText);
+          const filterKind: OutputFilterKind = filter.generic
+            ? "generic"
+            : filter.mode === "passthrough"
+              ? "none"
+              : "semantic";
           appendCommandOutputMetric({
             timestamp: new Date().toISOString(),
-            commandFamily: filtered.filter.commandFamily,
-            mode: filtered.filter.mode,
-            rawChars: rawResult.output.length,
+            commandFamily: filter.commandFamily,
+            mode: filter.mode,
+            rawChars: rawText.length,
             shownChars: result.output.length,
-            rawTokens: estimateOutputTokens(rawResult.output),
+            rawTokens,
             shownTokens: estimateOutputTokens(result.output),
+            preCapChars: rawText.length,
+            preCapTokens: rawTokens,
+            totalOutputBytes: rawResult.totalOutputBytes ?? Buffer.byteLength(rawText),
+            filteredChars: filteredText.length,
+            filteredTokens,
+            truncated: result.truncated === true,
+            captureTruncated: rawResult.captureTruncated === true,
+            ansiCharsRemoved: noise.ansiCharsRemoved,
+            progressFramesRemoved: noise.progressFramesRemoved,
+            controlCharsRemoved: noise.controlCharsRemoved,
+            duplicateLinesRemoved: noise.duplicateLinesRemoved,
+            blankLinesRemoved: noise.blankLinesRemoved,
+            longLinesTruncated: noise.longLinesTruncated,
+            filterAttempted: opts.outputFiltering !== false,
+            filterKind,
+            filterOmitted: filter.omitted,
+            genericReduction: filter.generic === true,
+            ...(filter.warning ? { filterWarning: filter.warning } : {}),
+            recoveryBytes: result.recovery?.storedBytes ?? 0,
+            recoveryTotalBytes: result.recovery?.totalBytes ?? 0,
             durationMs: rawResult.durationMs ?? 0,
             exitCode: rawResult.exitCode,
             recoveryAvailable: result.recovery !== undefined,
@@ -418,29 +467,29 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
   registry.register({
     name: "run_background",
     description:
-      "Spawn a long-running process and detach. Waits up to `waitSec` for startup or a readiness signal ('Local:', 'listening on', 'compiled successfully'), then returns job id + startup preview. Companion tools: `job_output`, `wait_for_job`, `stop_job`, `list_jobs`. Single process only: no chains/redirects. Use `cwd` (not `cd X && cmd`) for subdirs.\n\nUSE THIS (not run_command) for: dev servers / watchers (`npm dev`, `uvicorn`, `tsc --watch`, anything with dev/serve/watch in the name) AND one-shot long jobs (large `curl`, `pip install`, `cargo build`, `docker build`). Block on it server-side with `wait_for_job`.",
+      "Start a detached process. Waits up to `waitSec` for startup or a readiness signal ('Local:', 'listening on', 'compiled successfully'), then returns job id + preview. Companion tools: job_output, wait_for_job, stop_job, list_jobs. Single process only: no chains/redirects; pass `cwd` for another directory.\n\nUse instead of run_command for dev servers/watchers (`npm dev`, `uvicorn`, `tsc --watch`, names with dev/serve/watch) and long one-shot jobs (`curl`, `pip install`, `cargo build`, `docker build`). Block with `wait_for_job`.",
     parameters: {
       type: "object",
       properties: {
         command: {
           type: "string",
           description:
-            "Full command line. Same quoting rules as run_command (no pipes / redirects / chaining).",
+            "Command line; same quoting rules as run_command (no pipes / redirects / chaining).",
         },
         cwd: {
           type: "string",
           description:
-            "Working directory for the spawn. Workspace-relative or absolute. Defaults to the workspace root. Must resolve inside the workspace: paths escaping the root are rejected.",
+            "Spawn working directory (workspace-relative or absolute; must stay inside the workspace). Defaults to workspace root.",
         },
         waitSec: {
           type: "integer",
           description:
-            "Max seconds to wait for startup before returning. 0..30, default 3. A ready-signal match short-circuits this.",
+            "Max seconds to wait for startup (0..30, default 3); a readiness signal returns early.",
         },
         persistent: {
           type: "boolean",
           description:
-            "Keep the job alive across Stop / New chat / turn-abort (workspace-scoped): it shows in the Jobs panel until you close it with `stop_job` or the workspace/app closes. Default false.",
+            "Keep alive across Stop / New chat / turn-abort (workspace-scoped); close with `stop_job` or workspace close. Default false.",
         },
       },
       required: ["command"],
@@ -503,7 +552,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
   registry.register({
     name: "job_output",
     description:
-      "Read the latest output of a background job started with `run_background` (or a persistent `run_command`). By default returns the tail of the buffer (last 80 lines). Pass `since` (the `byteLength` from a previous call) to stream only new content incrementally; use `tailLines` for more or fewer lines. Works on persistent jobs at any point: read a long-running server's console output whenever you need it. A single read is capped (~32K chars) so a dense console can't saturate your context: page a larger buffer in range-bounded chunks with `since`, or narrow it with `tailLines`. Tells you whether the job is still running, so you can stop polling when it's done.",
+      "Read new output from `run_background` or a persistent `run_command`. Default returns output since the startup preview or previous call, plus `nextCursor`. Pass `since: 0` to replay retained output, or an earlier `nextCursor` to resume. `tailLines` caps the returned slice (default 80, 0 = unlimited). Reads are capped (~32K chars). Reports whether the job is still running.",
     readOnly: true,
     parallelSafe: true,
     stormExempt: true,
@@ -514,11 +563,11 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         since: {
           type: "integer",
           description:
-            "Return only output written past this byte offset (for incremental polling).",
+            "Cursor from a previous nextCursor, or 0 to replay. Omit for output new since the last read.",
         },
         tailLines: {
           type: "integer",
-          description: "Cap the returned slice to the last N lines. Default 80, 0 = unlimited.",
+          description: "Cap the returned slice to its last N lines. Default 80, 0 = unlimited.",
         },
       },
       required: ["jobId"],
@@ -527,6 +576,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
       const out = jobs.read(args.jobId, {
         since: args.since,
         tailLines: args.tailLines ?? 80,
+        delta: true,
       });
       if (!out) return `job ${args.jobId}: not found (use list_jobs)`;
       return formatJobRead(args.jobId, out);
@@ -536,7 +586,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
   registry.register({
     name: "wait_for_job",
     description:
-      "Block server-side until a background job finishes (or, opt-in, until it produces new output), bounded by `timeoutMs`. Costs ONE tool call regardless of how long the wait runs: use this instead of polling `job_output` in a loop. Returns JSON with `exited`, `exitCode`, and `latestOutput`.\n\nStart with a short `timeoutMs` (the 5000 default suits most waits) and re-wait with a larger one only if it expires without the wake condition. Never pre-commit to the longest plausible duration. An expired wait is not a failed command: read the job or wait again instead of re-running its side effects.\n\n`latestOutput` is capped (~32K chars) just like `job_output` : page the full buffer in bounded chunks with `job_output` + `since`.",
+      "Block until a background job exits, or with waitFor='output-or-exit' until it produces output, bounded by `timeoutMs`. Costs one call; avoids polling. Returns JSON: exited, exitCode, stopReason, nextCursor, latestOutput (capped ~32K chars). Start with a short `timeoutMs` and grow it if the wait expires. An expired wait is not a failed command: wait again or call job_output with nextCursor instead of rerunning side effects.",
     readOnly: true,
     parallelSafe: true,
     stormExempt: true,
@@ -546,14 +596,13 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         jobId: { type: "integer", description: "Job id returned by run_background." },
         timeoutMs: {
           type: "integer",
-          description:
-            "Max time to block before returning if the wake condition hasn't fired. Clamped to 0..300000. Default 5000.",
+          description: "Block timeout in ms (0..300000, default 5000).",
         },
         waitFor: {
           type: "string",
           enum: ["exit", "output-or-exit"],
           description:
-            "Wake condition. 'exit' = only on job exit (right for downloads / installs / builds; chatty progress does not wake it). 'output-or-exit' = also on any new output (right for tailing a dev server / watcher). Default 'exit'.",
+            "'exit' wakes only on exit (downloads / installs / builds); 'output-or-exit' also wakes on new output (servers / watchers). Default 'exit'.",
         },
       },
       required: ["jobId"],
@@ -587,6 +636,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         exited: out.exited,
         exitCode: out.exitCode,
         stopReason: out.stopReason,
+        nextCursor: out.nextCursor,
         latestOutput: out.latestOutput,
       };
     },
@@ -716,7 +766,7 @@ function formatJobRead(jobId: number, r: import("./jobs.js").JobReadResult): str
           ? `exited ${r.exitCode}`
           : "stopped";
   const tag = r.persistent ? " · persistent" : "";
-  const header = `[job ${jobId} · ${status}${tag} · byteLength=${r.byteLength}]\n$ ${r.command}`;
+  const header = `[job ${jobId} · ${status}${tag} · cursor=${r.nextCursor}]\n$ ${r.command}`;
   return r.output ? `${header}\n${r.output}` : header;
 }
 
@@ -747,6 +797,64 @@ function formatJobRow(r: import("./jobs.js").JobRecord): string {
           : "stopped";
   const tag = r.persistent ? "persistent · " : "";
   return `  ${String(r.id).padStart(3)}  ${(tag + state).padEnd(24)}  ${age}s ago   $ ${r.command}`;
+}
+
+function finalizeShellCommandResult(params: {
+  argv: readonly string[];
+  rawResult: RunCommandResult;
+  rootDir: string;
+  cmd: string;
+  maxOutputChars: number;
+  outputFiltering: boolean;
+  outputRecovery?: OutputRecoveryLimits;
+}): {
+  result: RunCommandResult;
+  filter: OutputFilterResult;
+  rawText: string;
+  filteredText: string;
+} {
+  const rawText = params.rawResult.rawOutput ?? params.rawResult.output;
+  const filterInput: RunCommandResult = {
+    ...params.rawResult,
+    output: rawText,
+    truncated: params.rawResult.captureTruncated === true,
+  };
+  const filtered = applyOutputFilter(params.argv, filterInput, params.outputFiltering);
+  const clipped = clipConsoleOutput(filtered.result.output, params.maxOutputChars, {
+    failed:
+      params.rawResult.exitCode !== 0 ||
+      params.rawResult.timedOut ||
+      params.rawResult.aborted === true,
+  });
+  let result: RunCommandResult = {
+    ...filtered.result,
+    output: clipped.text,
+    truncated: clipped.truncated || params.rawResult.captureTruncated === true,
+    captureTruncated: params.rawResult.captureTruncated,
+  };
+  if (
+    params.outputFiltering &&
+    filtered.filter.omitted &&
+    !result.recovery &&
+    !result.recoveryError &&
+    !params.rawResult.captureTruncated &&
+    rawText.length > 0
+  ) {
+    const recovery = persistOutputRecoveryText(
+      params.rootDir,
+      params.cmd,
+      rawText,
+      params.outputRecovery,
+    );
+    if (recovery?.ok) result = { ...result, recovery: recovery.ref };
+    else if (recovery) result = { ...result, recoveryError: recovery.error };
+  }
+  return {
+    result: exposeRecoveryWhenNeeded(result, filtered.filter),
+    filter: filtered.filter,
+    rawText,
+    filteredText: filtered.result.output,
+  };
 }
 
 function exposeRecoveryWhenNeeded(

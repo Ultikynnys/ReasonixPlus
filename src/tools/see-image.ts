@@ -14,7 +14,7 @@ export interface SeeImageToolOptions {
 }
 
 const DESCRIPTION =
-  "Confirm and inspect images. When your model is vision-capable, an image attached to the user's message is already visible to you inside that message and no tool call is needed. Call this tool when the user asks you to look at an image and you want to confirm the attachment, or pass `path` to load a specific local image file (PNG/JPEG/WebP) or data: URL into your context. Loading an image via `path` delivers its pixels as an image attachment (a large image, such as a full-page screenshot, is split into tiles automatically). If the provider rejects images or reports the model as text-only, say the pixels were not delivered instead of describing an image you cannot see. Never claim to be unable to see an image whose pixels this tool did deliver.";
+  "Confirm and inspect images. When your model is vision-capable, an image attached to the user's message is already visible in that message and needs no tool call. Call this when asked to look at an image and you want to confirm the attachment, or pass `path` to load a local image (PNG/JPEG/WebP) or data: URL; pixels arrive as an image attachment (large images are tiled). If the provider rejects images or reports a text-only model, say the pixels were not delivered instead of describing an image you cannot see. Never claim you cannot see an image whose pixels this tool delivered.";
 
 /** Resolve a data URL or image file path; bytes are sniffed (not extension-trusted). */
 async function resolveImageRef(
@@ -88,7 +88,7 @@ export function registerSeeImageTool(
         path: {
           type: "string",
           description:
-            "Optional: a local image file path (absolute or workspace-relative) or a data:image/... URL. The file's real format is detected from its bytes, not its extension.",
+            "Optional local image path (absolute or workspace-relative) or data:image/... URL; format is detected from bytes.",
         },
       },
     },

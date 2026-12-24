@@ -1278,6 +1278,9 @@ describe("shell-output-filter", () => {
       expect(commandSupportsOutputFiltering(["npx", "vitest", "--reporter=junit"])).toBe(false);
       expect(commandSupportsOutputFiltering(["biome", "check", "src"])).toBe(true);
       expect(commandSupportsOutputFiltering(["node", "script.mjs"])).toBe(false);
+      expect(commandSupportsOutputFiltering(["npm", "test", "&&", "npm", "run", "lint"])).toBe(
+        false,
+      );
     });
 
     it("compacts ANSI-colored Vitest success output", () => {
@@ -1290,12 +1293,23 @@ describe("shell-output-filter", () => {
       expect(filtered.result.output).not.toContain("\u001b");
     });
 
-    it("makes malformed Vitest output visibly degraded", () => {
+    it("makes malformed Vitest output visibly degraded without enlarging it", () => {
       const raw = "runner crashed before summary";
       const filtered = applyOutputFilter(["npx", "vitest", "run"], result(raw, 1));
       expect(filtered.filter.mode).toBe("degraded");
-      expect(filtered.result.output).toContain("output filter degraded");
-      expect(filtered.result.output).toContain(raw);
+      expect(filtered.result.output).toBe(raw);
+    });
+
+    it("falls back to generic reduction for chain commands instead of dropping another segment's failure", () => {
+      const raw =
+        "Test Files  1 passed (1)\nTests  4 passed (4)\nbiome check: error lint/suspicious/noDebugger";
+      const filtered = applyOutputFilter(
+        ["npm", "test", "&&", "npm", "run", "lint"],
+        result(raw, 1),
+      );
+      expect(filtered.filter.generic).toBeUndefined();
+      expect(filtered.filter.mode).toBe("passthrough");
+      expect(filtered.result.output).toContain("biome check: error");
     });
 
     it("honors explicit Vitest reporters", () => {
@@ -1324,6 +1338,7 @@ describe("shell-output-filter", () => {
       const filtered = applyOutputFilter(["git", "status"], result(raw, 1));
       expect(filtered.filter.mode).toBe("filtered");
       expect(filtered.result.output).toContain("conflicts");
+      expect(filtered.result.output).toContain("both modified: src/a.ts");
     });
 
     it("skips semantic filtering when the raw preview is already truncated", () => {

@@ -182,7 +182,18 @@ describe("isAllowed", () => {
     it("demotes destructive git-branch flags", () => {
       expect(isAllowed("git branch")).toBe(true);
       expect(isAllowed("git branch -v")).toBe(true);
+      expect(isAllowed("git branch -a")).toBe(true);
       expect(isAllowed("git branch --list")).toBe(true);
+      expect(isAllowed("git branch --list 'feature/*'")).toBe(true);
+      expect(isAllowed("git branch foo --list")).toBe(true);
+      expect(isAllowed("git branch -- --list")).toBe(false);
+      expect(isAllowed("git branch --show-current")).toBe(true);
+      expect(isAllowed("git branch --contains HEAD")).toBe(true);
+      expect(isAllowed("git branch feature/new")).toBe(false);
+      expect(isAllowed("git branch -u origin/main")).toBe(false);
+      expect(isAllowed("git branch --set-upstream-to=origin/main")).toBe(false);
+      expect(isAllowed("git branch --unset-upstream")).toBe(false);
+      expect(isAllowed("git branch --edit-description")).toBe(false);
       expect(isAllowed("git branch -d feature/foo")).toBe(false);
       expect(isAllowed("git branch -D feature/foo")).toBe(false);
       expect(isAllowed("git branch --delete feature/foo")).toBe(false);
@@ -197,6 +208,10 @@ describe("isAllowed", () => {
       expect(isAllowed("git remote")).toBe(true);
       expect(isAllowed("git remote -v")).toBe(true);
       expect(isAllowed("git remote show origin")).toBe(true);
+      expect(isAllowed("git remote get-url origin")).toBe(true);
+      expect(isAllowed("git remote update")).toBe(false);
+      expect(isAllowed("git remote set-branches origin main")).toBe(false);
+      expect(isAllowed("git remote set-head origin main")).toBe(false);
       expect(isAllowed("git remote add upstream https://example.com/x.git")).toBe(false);
       expect(isAllowed("git remote remove origin")).toBe(false);
       expect(isAllowed("git remote rm origin")).toBe(false);
@@ -315,10 +330,27 @@ describe("isAllowed", () => {
     });
 
     it("accepts user-configured extra prefixes", () => {
-      expect(isAllowed("cat /opt/secrets/config.yml", [], projectRoot)).toBe(true);
+      expect(isAllowed("cat /opt/secrets/config.yml", [], projectRoot)).toBe(false);
       expect(
         isAllowed("cat /opt/secrets/config.yml", [], projectRoot, { prefixes: ["/opt/secrets"] }),
       ).toBe(false);
+    });
+
+    it("demotes allowlisted filesystem readers that name paths outside the workspace", () => {
+      expect(isAllowed("cat src/index.ts", [], projectRoot)).toBe(true);
+      expect(isAllowed("cat /tmp/outside.txt", [], projectRoot)).toBe(false);
+      expect(isAllowed("head ../outside.txt", [], projectRoot)).toBe(false);
+      expect(isAllowed("tail ../outside.txt", [], projectRoot)).toBe(false);
+      expect(isAllowed("ls ../", [], projectRoot)).toBe(false);
+      expect(isAllowed("find /tmp -name '*.ts'", [], projectRoot)).toBe(false);
+      expect(isAllowed("tree ../outside", [], projectRoot)).toBe(false);
+      expect(isAllowed("grep TODO ../outside", [], projectRoot)).toBe(false);
+      expect(isAllowed("cat /dev/null", [], projectRoot)).toBe(true);
+      expect(isAllowed("grep TODO src/", [], projectRoot)).toBe(true);
+      expect(isCommandAllowed("cat src/index.ts | grep TODO", [], projectRoot)).toBe(true);
+      expect(isCommandAllowed("cat src/index.ts | grep TODO ../outside", [], projectRoot)).toBe(
+        false,
+      );
     });
 
     it("accepts user-configured extra patterns", () => {
@@ -436,12 +468,13 @@ describe("runCommand", () => {
     expect(r.timedOut).toBe(true);
   });
 
-  it("truncates long output with a marker", async () => {
+  it("truncates long output with head-tail marker", async () => {
     const r = await runCommand("node -e \"process.stdout.write('x'.repeat(50000))\"", {
       cwd: tmp,
       maxOutputChars: 1000,
     });
-    expect(r.output).toMatch(/\[… \d+ chars omitted …\]$/);
+    expect(r.output).toMatch(/\[… \d+ chars omitted …\]/);
+    expect(r.output.length).toBeGreaterThan(900);
   });
 
   it("rejects empty commands", async () => {
@@ -551,6 +584,25 @@ describe("registerShellTools — dispatch integration", () => {
     );
     expect(out).toMatch(/\$ node --version/);
     expect(out).toMatch(/\[exit 0\]/);
+  });
+
+  it("reduces generic console noise and exposes the raw recovery path", async () => {
+    const registry = new ToolRegistry();
+    registerShellTools(registry, {
+      rootDir: tmp,
+      extraAllowed: ["node"],
+      outputTelemetry: false,
+    });
+    const out = await registry.dispatch(
+      "run_command",
+      JSON.stringify({
+        command:
+          "node -e \"console.log('same generated output line');console.log('same generated output line');console.log('same generated output line')\"",
+      }),
+    );
+    expect(out).toMatch(
+      /\[exit 0\]\nsame generated output line \[repeated 3 times\]\n+\[full output: \.reasonix\/output-recovery\//,
+    );
   });
 
   it("registers ordinary run_command calls in the shared job registry", async () => {
@@ -781,6 +833,41 @@ describe("registerShellTools — dispatch integration", () => {
 
       const stopOut = await registry.dispatch("stop_job", JSON.stringify({ jobId }));
       expect(stopOut).toContain(`job ${jobId}`);
+    } finally {
+      await jobs.shutdown(2000);
+    }
+  }, 15000);
+
+  it("job_output returns only new output by default and exposes nextCursor", async () => {
+    const registry = new ToolRegistry();
+    const jobs = new (await import("../src/tools/jobs.js")).JobRegistry();
+    registerShellTools(registry, { rootDir: tmp, jobs, extraAllowed: ["node"] });
+    try {
+      const startOut = await registry.dispatch(
+        "run_background",
+        JSON.stringify({
+          command: `node -e "console.log('first'); setTimeout(()=>console.log('second'), 700); setInterval(()=>{}, 1000)"`,
+          waitSec: 0.5,
+        }),
+      );
+      expect(startOut).toContain("first");
+      const jobId = Number(startOut.match(/job (\d+) started/)![1]);
+      await registry.dispatch(
+        "wait_for_job",
+        JSON.stringify({ jobId, timeoutMs: 3000, waitFor: "output-or-exit" }),
+      );
+      const fresh = await registry.dispatch("job_output", JSON.stringify({ jobId }));
+      const freshBody = fresh.split("\n").slice(2).join("\n");
+      expect(fresh).toMatch(/cursor=\d+/);
+      expect(freshBody).toContain("second");
+      expect(freshBody).not.toContain("first");
+      const again = await registry.dispatch("job_output", JSON.stringify({ jobId }));
+      expect(again).toMatch(/cursor=\d+/);
+      expect(again.split("\n").slice(2).join("\n")).not.toContain("second");
+      const replay = await registry.dispatch("job_output", JSON.stringify({ jobId, since: 0 }));
+      const replayBody = replay.split("\n").slice(2).join("\n");
+      expect(replayBody).toContain("first");
+      expect(replayBody).toContain("second");
     } finally {
       await jobs.shutdown(2000);
     }
@@ -1220,6 +1307,15 @@ describe("quoteForCmdExe", () => {
     expect(quoteForCmdExe("")).toBe('""');
   });
 
+  it("rejects percent-variable expansion instead of letting cmd.exe expand it", () => {
+    expect(() => quoteForCmdExe("%USERPROFILE%\\file.txt")).toThrow(/%VAR%/);
+    expect(() => quoteForCmdExe("prefix %CD% suffix")).toThrow(/cmd\.exe expands/);
+    expect(quoteForCmdExe("100%")).toBe('"100%"');
+    expect(quoteForCmdExe("50%")).toBe('"50%"');
+    expect(quoteForCmdExe("50% of 100%")).toBe('"50% of 100%"');
+    expect(quoteForCmdExe("100% complete 100%")).toBe('"100% complete 100%"');
+  });
+
   it("round-trips `npm install foo` safely", () => {
     const argv = ["C:\\Program Files\\nodejs\\npm.cmd", "install", "foo"];
     const cmdline = argv.map(quoteForCmdExe).join(" ");
@@ -1301,6 +1397,18 @@ describe("prepareSpawn", () => {
       isFile: (p) => hits.has(p),
     });
     expect(out.args[3]).toBe('chcp 65001 >nul & C:\\tools\\tool.CMD "a&b" "c|d"');
+  });
+
+  it("rejects an argument containing %VAR% when cmd.exe is required", () => {
+    const hits = new Set(["C:\\tools\\tool.CMD"]);
+    expect(() =>
+      prepareSpawn(["tool", "%USERPROFILE%\\file.txt"], {
+        platform: "win32",
+        env: { PATH: "C:\\tools", PATHEXT: ".CMD" },
+        pathDelimiter: ";",
+        isFile: (p) => hits.has(p),
+      }),
+    ).toThrow(/%VAR%/);
   });
 
   it("preserves Windows path backslashes through tokenize → prepareSpawn (issue #265)", () => {

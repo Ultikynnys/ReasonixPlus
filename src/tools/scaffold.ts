@@ -33,20 +33,19 @@ export function registerScaffoldTools(
   registry.register({
     name: "add_mcp_server",
     description:
-      'Register a new MCP server in the user\'s config (`mcp` array). A chat freezes its server set when it starts, so the server is usable in chats created after this one, where the user turns it on. Use stdio for local commands, sse/streamable-http for remote. Pass `from_catalog` (e.g. "filesystem", "github") to auto-fill command+args from the bundled catalog. Refuses name collisions.',
+      'Register an MCP server in the user config (`mcp` array). A chat freezes its server set at start, so the server is usable in later chats where the user enables it. Use stdio for local commands, sse/streamable-http for remote. `from_catalog` (e.g. "filesystem", "github") fills command+args. Refuses name collisions.',
     parameters: {
       type: "object",
       properties: {
         name: {
           type: "string",
-          description:
-            "Namespace prefix on every tool. Letters/digits/`_`/`-`, must start with letter or `_`.",
+          description: "Tool namespace prefix: [a-zA-Z_][a-zA-Z0-9_-]*.",
         },
         transport: {
           type: "string",
           enum: ["stdio", "sse", "streamable-http"],
           description:
-            "stdio = local command via stdin/stdout; sse / streamable-http = remote. Required unless `from_catalog` is set.",
+            "stdio = local stdin/stdout; sse / streamable-http = remote. Required unless `from_catalog`.",
         },
         command: {
           type: "string",
@@ -56,7 +55,7 @@ export function registerScaffoldTools(
           type: "array",
           items: { type: "string" },
           description:
-            'Remaining argv for stdio: e.g. `["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]`.',
+            'Extra argv for stdio, e.g. ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"].',
         },
         url: {
           type: "string",
@@ -65,7 +64,7 @@ export function registerScaffoldTools(
         from_catalog: {
           type: "string",
           description:
-            "Bundled catalog shortcut: filesystem / memory / github / puppeteer / everything. Fills command+args; user supplies user-args via `args`.",
+            "Bundled catalog shortcut: filesystem/memory/github/puppeteer/everything; fills command+args and accepts extra args via `args`.",
         },
       },
       required: ["name"],

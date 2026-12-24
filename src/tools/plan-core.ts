@@ -6,13 +6,13 @@ import { coercePlanStep, sanitizeEvidence } from "./plan-sanitize.js";
 import type { PlanStep, StepCompletion, StepEvidence } from "./plan-types.js";
 
 const SUBMIT_PLAN_DESCRIPTION =
-  "Submit ONE concrete plan for review. The user approves / refines / cancels: write a markdown plan body and (strongly preferred) a structured `steps` array. Use for multi-file refactors, architecture changes, anything expensive to undo. Skip for small fixes. Do NOT use for A/B/C menus: the picker has no branch selector, so a menu plan strands the user; call `ask_choice` for branching decisions. See the system prompt for fuller guidance.";
+  "Submit ONE concrete plan for review; the user approves, refines, or cancels. Provide a markdown plan body and preferably a structured `steps` array. Use for multi-file refactors, architecture changes, or expensive-to-undo work; skip small fixes. For A/B/C choices use `ask_choice`, not a menu plan.";
 
 const MARK_STEP_COMPLETE_DESCRIPTION =
-  "Mark exactly one approved-plan step as done, once, only after all work and verification for that step are finished. You MUST call this for every structured step, in plan order, before starting the next step. Do not skip, merge, or silently abandon steps. After the FINAL step is accepted, write a brief reply summarizing what was done and end the turn. If requirements or blockers materially change the work, do not continue against stale steps: stop and submit a new approved plan that reflects the changed requirements.";
+  "Mark exactly one approved-plan step done, once, after all work and verification for it. Call once per structured step, in plan order, before starting the next. Do not skip, merge, or silently abandon steps. After the final step, write a brief summary and end the turn. If requirements or blockers materially change, submit a new plan.";
 
 const REVISE_PLAN_DESCRIPTION =
-  "Replace the REMAINING steps of an in-flight plan only for a checkpoint adjustment that preserves the same requirements. Pass `reason`, the new `remainingSteps` tail (done steps are untouched, keep them out), and optional updated `summary`. If requirements or blockers materially change the scope, do not use this to silently continue: submit a new plan for approval instead.";
+  "Replace the REMAINING steps of an in-flight plan when a checkpoint adjustment preserves requirements. Pass `reason`, the new `remainingSteps` tail (omit done steps), and optional `summary`. If scope or blockers materially change, submit a new plan instead.";
 
 // Shared between submit_plan + revise_plan; not `as const` because JSONSchema expects mutable arrays.
 const STEP_ITEM_SCHEMA = {
@@ -25,20 +25,20 @@ const STEP_ITEM_SCHEMA = {
       type: "string",
       enum: ["low", "med", "high"],
       description:
-        "high = hard-to-undo / prod / API break; med = reversible multi-file; low = safe local. Omit if unsure.",
+        "high = hard to undo / prod / API break; med = reversible multi-file; low = safe local.",
     },
     targets: {
       type: "array",
-      description: "Optional. Files/dirs/modules this step touches.",
+      description: "Optional files/dirs/modules touched.",
       items: { type: "string" },
     },
     acceptance: {
       type: "string",
-      description: "Optional. One-sentence completion criterion.",
+      description: "Optional completion criterion.",
     },
     verification: {
       type: "array",
-      description: "Optional. Verification commands/checks for this step.",
+      description: "Optional verification checks.",
       items: { type: "string" },
     },
   },
@@ -169,7 +169,7 @@ function registerSubmitPlan(registry: ToolRegistry, opts: PlanToolOptions): void
         },
         summary: {
           type: "string",
-          description: "Optional ~80-char plan title for the picker header and the plans list.",
+          description: "Optional short plan title for the picker and plans list.",
         },
       },
       required: ["plan"],
@@ -231,7 +231,7 @@ function registerMarkStepComplete(registry: ToolRegistry, opts: PlanToolOptions)
       properties: {
         planId: {
           type: "string",
-          description: "Owning active plan ID returned by submit_plan or list_plans.",
+          description: "Active plan id from submit_plan or list_plans.",
         },
         stepId: {
           type: "string",
@@ -239,7 +239,7 @@ function registerMarkStepComplete(registry: ToolRegistry, opts: PlanToolOptions)
         },
         title: {
           type: "string",
-          description: "Optional. Echoed for the UI; falls back to id.",
+          description: "Optional UI label; falls back to id.",
         },
         result: {
           type: "string",
@@ -247,11 +247,11 @@ function registerMarkStepComplete(registry: ToolRegistry, opts: PlanToolOptions)
         },
         notes: {
           type: "string",
-          description: "Optional. Surprises: blockers, revised assumptions, follow-ups.",
+          description: "Optional: blockers, revised assumptions, follow-ups.",
         },
         evidence: {
           type: "array",
-          description: "Optional. Verification summary / diff / checkpoint ref / manual note.",
+          description: "Optional verification summary, diff, checkpoint ref, or manual note.",
           items: {
             type: "object",
             properties: {
@@ -356,12 +356,12 @@ function registerRevisePlan(registry: ToolRegistry, opts: PlanToolOptions): void
         },
         remainingSteps: {
           type: "array",
-          description: "New tail of the plan. Reuse old ids when adjusting; new ids for new steps.",
+          description: "New tail; keep old ids for unchanged steps, new ids for new steps.",
           items: STEP_ITEM_SCHEMA,
         },
         summary: {
           type: "string",
-          description: "Optional. Updated one-line summary when framing has shifted.",
+          description: "Optional updated summary.",
         },
       },
       required: ["reason", "remainingSteps"],

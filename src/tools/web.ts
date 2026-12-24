@@ -2294,7 +2294,7 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
   registry.register({
     name: "web_search",
     description:
-      "Search the public web. Returns ranked results with title, url, and snippet. Call this when the answer's correctness depends on current state: anything that changes over time (events, prices, releases, status of a thing in the real world). Composing such answers from training memory invents stale numbers; search first, then ground the answer in the results. For evergreen / definitional questions you don't need this.",
+      "Search the public web and return ranked title/url/snippet results. Use when correctness depends on current state (events, prices, releases, live status); training memory invents stale facts. Skip for evergreen or definitional questions.",
     readOnly: true,
     parallelSafe: true,
     parameters: {
@@ -2308,12 +2308,12 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
         url: {
           type: "string",
           description:
-            "Read this page as the result list instead of a general search engine: any site's own search or a fixed listing page. `{q}` or `%s` is replaced with the URL-encoded query, for example https://www.youtube.com/results?search_query={q}. The result names the page in a source: line.",
+            "Read this page as the result list instead of a search engine (site search or fixed listing). `{q}` or `%s` becomes the URL-encoded query, e.g. https://www.youtube.com/results?search_query={q}. Result names the page in a source: line.",
         },
         linkSelector: {
           type: "string",
           description:
-            "CSS selector for that page's result anchors, when the default (every link) returns navigation instead of results.",
+            "CSS selector for the page's result links when the default links are navigation.",
         },
       },
       required: ["query"],
@@ -2391,7 +2391,7 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
   registry.register({
     name: "web_fetch",
     description:
-      "Read a web page as a browser sees it. Returns visible text (scripts/styles/nav stripped), truncated at the tool-result cap, plus a preview image of the page. Use after web_search when a snippet is not enough. One page stays open for the whole session, so drive it as a loop: action=scroll when content is below, action=click or action=wait to open and settle sections, a selector to read one element, action=back, then action=close. A new url replaces the page. Pass outFile to park a long page on disk and get only its head back.",
+      "Read a web page as a browser sees it: visible text (scripts/styles/nav stripped) truncated at the result cap, plus a preview image. Use after web_search when a snippet is not enough. One page stays open for the session: action=scroll for content below, click/wait with a selector, selector to read one element, back, close. A new url replaces the page. Pass outFile to save a long page.",
     readOnly: true,
     parallelSafe: true,
     parameters: {
@@ -2399,38 +2399,36 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
       properties: {
         url: {
           type: "string",
-          description:
-            "Absolute http:// or https:// URL to navigate to. Omit to act on the page already open in this session.",
+          description: "Absolute http(s) URL. Omit to act on the currently open page.",
         },
         action: {
           type: "string",
           enum: ["read", "status", "scroll", "click", "wait", "back", "close"],
           description:
-            "read (default) reports the page now; status reports whether a page is open and where it stands, cheaply; scroll moves down (see scrolls); click and wait need a selector; back goes to the previous page; close shuts the page, which otherwise stays open for the whole session.",
+            "read (default), status (cheap state), scroll, click, wait, back, or close. click/wait need a selector; close frees the page.",
         },
         selector: {
           type: "string",
           description:
-            "CSS selector to click, to wait for, or to report presence for. Its state appears as present: in the result.",
+            "CSS selector to click, wait for, or report presence; state appears as present:.",
         },
         scrolls: {
           type: "integer",
-          description: "For action=scroll: how many screens to move down. Default 1.",
+          description: "For action=scroll: screens to move down. Default 1.",
         },
         waitMs: {
           type: "integer",
-          description:
-            "Extra settle in milliseconds after the step, capped at 5000. Use for a section that renders after its data request.",
+          description: "Extra settle ms after the action, capped at 5000.",
         },
         fullPage: {
           type: "boolean",
           description:
-            "Capture the whole page as the preview instead of the visible window. Costs more bandwidth on a long page.",
+            "Capture the whole page instead of the visible window; costs more bandwidth.",
         },
         outFile: {
           type: "string",
           description:
-            "Write the page to this file instead of returning its body, and return only a head of it. Headings, lists and links are kept, so reading and searching it with the file tools works. Relative paths resolve against the workspace; end the path with a separator to auto-name the file.",
+            "Write the page to this file and return only its head; headings, lists and links stay searchable with file tools. Relative paths resolve against the workspace; end with a separator to auto-name.",
         },
       },
     },

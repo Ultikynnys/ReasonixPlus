@@ -259,6 +259,19 @@ export class OutputRecoveryCapture {
   }
 }
 
+/** Persist an in-memory raw text body when a later filter omitted material. */
+export function persistOutputRecoveryText(
+  rootDir: string,
+  label: string,
+  text: string,
+  limits: OutputRecoveryLimits = {},
+): OutputRecoveryResult | null {
+  if (!text) return null;
+  const capture = new OutputRecoveryCapture(rootDir, limits);
+  capture.append(text);
+  return capture.finish(label, true, limits);
+}
+
 /** Called by read_file after a recovery text mirror is opened successfully. */
 export function markOutputRecoveryRead(absolutePath: string): boolean {
   if (!absolutePath.endsWith(".txt")) return false;

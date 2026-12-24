@@ -1674,11 +1674,17 @@ describe("Desktop App reducer — usage", () => {
         reservedTokens: 10,
         shellOutputRawTokens: 50_000,
         shellOutputShownTokens: 31_000,
+        shellOutputFilterSavingsTokens: 12_000,
+        shellOutputGenericSavingsTokens: 5_000,
+        shellOutputTruncationSavingsTokens: 7_000,
       },
     });
 
     expect(next.usage.shellOutputRawTokens).toBe(50_000);
     expect(next.usage.shellOutputShownTokens).toBe(31_000);
+    expect(next.usage.shellOutputFilterSavingsTokens).toBe(12_000);
+    expect(next.usage.shellOutputGenericSavingsTokens).toBe(5_000);
+    expect(next.usage.shellOutputTruncationSavingsTokens).toBe(7_000);
   });
 
   it("keeps prior shell-output totals when a breakdown event omits them", () => {
