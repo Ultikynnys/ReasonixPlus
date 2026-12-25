@@ -571,7 +571,7 @@ describe("ContextPanel MCP list", () => {
     ...patch,
   });
 
-  it("lists only the servers enabled for this session, hiding session-disabled ones", () => {
+  it("lists every configured server, including session-disabled ones", () => {
     const { container } = renderPanel({}, null, [
       spec("mail"),
       spec("other"),
@@ -579,7 +579,56 @@ describe("ContextPanel MCP list", () => {
     ]);
     fireEvent.click(screen.getByText("MCP"));
     const names = Array.from(container.querySelectorAll(".mcp-row .n")).map((n) => n.textContent);
-    expect(names).toEqual(["mail", "other"]);
+    expect(names).toEqual(["mail", "other", "hidden"]);
+  });
+
+  it("toggles a standalone server and delegates a plugin-owned server to its plugin", () => {
+    const onToggleCapability = vi.fn();
+    render(
+      <ContextPanel
+        settings={settings}
+        usage={usage}
+        mcpSpecs={[
+          spec("mail"),
+          spec("hidden", { sessionDisabled: true }),
+          spec("relay", { plugin: "notfair", sessionDisabled: true }),
+        ]}
+        plugins={[
+          {
+            slug: "notfair",
+            name: "notfair",
+            displayName: "NotFair",
+            category: "Plugins",
+            capabilities: [],
+            defaultPrompt: [],
+            active: false,
+            skills: [],
+            servers: [],
+          },
+        ]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+        onToggleCapability={onToggleCapability}
+      />,
+    );
+    fireEvent.click(screen.getByText("MCP"));
+
+    expect(screen.getByRole("switch", { name: "mail" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("switch", { name: "hidden" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "hidden" }));
+    expect(onToggleCapability).toHaveBeenCalledWith("mcp", "hidden", true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "relay" }));
+    expect(onToggleCapability).toHaveBeenCalledWith("plugin", "notfair", true);
   });
 
   it("tags each server with where it came from", () => {
@@ -646,6 +695,7 @@ describe("ContextPanel skills and plugins tabs", () => {
         plugins={plugins}
         onRequestSkills={onRequestSkills}
         onRequestPlugins={onRequestPlugins}
+        onToggleCapability={() => {}}
         onReadMemory={() => {}}
         onWriteMemory={() => {}}
         onDeleteMemory={() => {}}
@@ -661,7 +711,7 @@ describe("ContextPanel skills and plugins tabs", () => {
     return { ...view, onRequestSkills, onRequestPlugins };
   }
 
-  it("requests both inventories on open and lists only the skills this chat runs", () => {
+  it("requests both inventories on open and lists every skill with its enabled state", () => {
     const { container, onRequestSkills, onRequestPlugins } = renderInventories(
       [skill("review", { active: true }), skill("release")],
       [
@@ -682,17 +732,57 @@ describe("ContextPanel skills and plugins tabs", () => {
     // Plugin skills ride the plugin snapshot, so the tab that lists them refreshes both.
     expect(onRequestPlugins).toHaveBeenCalledTimes(1);
     const names = Array.from(container.querySelectorAll(".mcp-row .n")).map((n) => n.textContent);
-    expect(names).toEqual(["review", "seo"]);
-    // A skill on its own is not a group, so it stays a row; a plugin's skill is tagged with the
-    // plugin that ships it.
+    expect(names).toEqual(["release", "review", "seo", "brand"]);
+    // A skill on its own is not a group, so it stays a row; plugin skills carry their owner.
     const tags = Array.from(container.querySelectorAll(".mcp-row .ctx-tag")).map((tag) => [
       tag.getAttribute("data-k"),
       tag.textContent,
     ]);
-    expect(tags).toEqual([["plugin", "notfair"]]);
-    // Every listed row is on, so no status dot competes with the source tag.
+    expect(tags).toEqual([
+      ["plugin", "notfair"],
+      ["plugin", "rayfin"],
+    ]);
+    // Every listed row is on or off by its own switch; no status dot competes with it.
     expect(container.querySelectorAll(".mcp-row .status")).toHaveLength(0);
     expect(screen.getByText("2 on")).toBeTruthy();
+  });
+
+  it("toggles standalone skills and delegates plugin skills to their plugin", () => {
+    const onToggleCapability = vi.fn();
+    render(
+      <ContextPanel
+        settings={settings}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        skills={[skill("review", { active: true }), skill("release")]}
+        plugins={[
+          plugin("notfair", {
+            active: false,
+            skills: [{ name: "seo", description: "seo", path: "skills/seo/SKILL.md", root: "skills" }],
+          }),
+        ]}
+        onToggleCapability={onToggleCapability}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("Skills"));
+
+    expect(screen.getByRole("switch", { name: "review" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "release" }));
+    expect(onToggleCapability).toHaveBeenCalledWith("skill", "release", true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "seo" }));
+    expect(onToggleCapability).toHaveBeenCalledWith("plugin", "notfair", true);
   });
 
   it("folds a bundle of many skills into one card instead of one flat list", () => {
@@ -738,7 +828,7 @@ describe("ContextPanel skills and plugins tabs", () => {
     expect(screen.getByText(`Installed from ${source}`)).toBeTruthy();
   });
 
-  it("requests the plugin inventory on open and shows what each running plugin ships", () => {
+  it("requests the plugin inventory on open and shows every plugin with its switch", () => {
     const { container, onRequestPlugins } = renderInventories(
       [],
       [
@@ -761,19 +851,50 @@ describe("ContextPanel skills and plugins tabs", () => {
     expect(screen.getByText("1 on")).toBeTruthy();
     expect(screen.getByText("Plugins - 1.0.0 - skills: 2, servers: 1")).toBeTruthy();
     const names = Array.from(container.querySelectorAll(".mcp-row .n")).map((n) => n.textContent);
-    expect(names).toEqual(["NotFair"]);
+    expect(names).toEqual(["NotFair", "rayfin"]);
     expect(container.querySelectorAll(".mcp-row .status")).toHaveLength(0);
+    expect(screen.getByRole("switch", { name: "NotFair" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("switch", { name: "rayfin" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
   });
 
-  it("says so when this chat runs no skill and no plugin", () => {
-    renderInventories([skill("review")], [plugin("notfair", { skills: [] })]);
+  it("toggles a plugin from the Plugins tab", () => {
+    const onToggleCapability = vi.fn();
+    render(
+      <ContextPanel
+        settings={settings}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        plugins={[plugin("notfair", { active: false })]}
+        onToggleCapability={onToggleCapability}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("Plugins"));
+    fireEvent.click(screen.getByRole("switch", { name: "notfair" }));
+    expect(onToggleCapability).toHaveBeenCalledWith("plugin", "notfair", true);
+  });
+
+  it("says so when no skill or plugin is installed", () => {
+    renderInventories([], []);
 
     fireEvent.click(screen.getByText("Skills"));
-    expect(screen.getByText("No skills on in this chat")).toBeTruthy();
+    expect(screen.getByText("No skills installed")).toBeTruthy();
     expect(screen.queryByLabelText("Skill source")).toBeNull();
 
     fireEvent.click(screen.getByText("Plugins"));
-    expect(screen.getByText("No plugins on in this chat")).toBeTruthy();
+    expect(screen.getByText("No plugins installed")).toBeTruthy();
   });
 
   it("badges the Skills and Plugins tabs with how many this chat runs", () => {
@@ -2228,10 +2349,6 @@ describe("ContextPanel files", () => {
     );
     fireEvent.click(screen.getByText("Parameters"));
 
-    // Subagents are decided by the session-start picker, so the parameters panel no
-    // longer offers them.
-    expect(screen.queryByText("Subagents")).toBeNull();
-
     const enableBtn = screen.getByRole("button", { name: "Enable elevation" });
     const disableBtn = screen.getByRole("button", { name: "Disable elevation" });
     // Elevation is opt-in: absent setting reads as off.
@@ -2242,6 +2359,33 @@ describe("ContextPanel files", () => {
     expect(onSaveSettings).toHaveBeenCalledWith({ elevationEnabled: true });
     fireEvent.click(disableBtn);
     expect(onSaveSettings).toHaveBeenCalledWith({ elevationEnabled: false });
+  });
+
+  it("offers the Subagent toggle in Parameters and sends a session capability toggle", () => {
+    const onToggleCapability = vi.fn();
+    render(
+      <ContextPanel
+        settings={{ ...settings, subagents: false }}
+        usage={usage}
+        mcpSpecs={[]}
+        mcpBridged={false}
+        sessionFiles={[]}
+        memory={[]}
+        memoryDetail={null}
+        memoryResult={null}
+        onToggleCapability={onToggleCapability}
+        onReadMemory={() => {}}
+        onWriteMemory={() => {}}
+        onDeleteMemory={() => {}}
+        onDismissMemoryResult={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("Parameters"));
+
+    expect(screen.getByText("Subagents")).toBeTruthy();
+    expect(screen.getByLabelText("Enable subagents").getAttribute("data-on")).toBe("false");
+    fireEvent.click(screen.getByLabelText("Enable subagents"));
+    expect(onToggleCapability).toHaveBeenCalledWith("subagents", undefined, true);
   });
 
   it("disables elevation unless Reasonix+ runs as administrator", () => {

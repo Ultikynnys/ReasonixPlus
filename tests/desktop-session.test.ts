@@ -998,10 +998,10 @@ describe("desktop-boot-deferral", () => {
       expect(shouldDeferRestoredBuild({ restored: false, focused: false })).toBe(false);
     });
 
-    it("builds a channel holding an MCP setup picker, which lists servers", () => {
-      expect(
-        shouldDeferRestoredBuild({ restored: true, focused: false, mcpSetupPending: true }),
-      ).toBe(false);
+    it("builds a channel the previous run had active even when a restored one is not focused", () => {
+      expect(shouldDeferRestoredBuild({ restored: true, focused: false, active: true })).toBe(
+        false,
+      );
     });
   });
 });

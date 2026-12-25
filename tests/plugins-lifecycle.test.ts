@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  capabilityRows,
+  defaultSessionCapabilities,
   refreshTabSystemPrompt,
   sessionMcpOverrides,
   syncSessionCapabilities,
@@ -53,7 +53,6 @@ function tab(currentSession: string) {
   return {
     id: "tab-1",
     rootDir: root,
-    mcpSetupPending: false,
     currentModel: "deepseek-v4-pro",
     currentSession,
     system: "",
@@ -172,26 +171,24 @@ describe("removing a plugin orphans it in the chats that froze it", () => {
   });
 });
 
-describe("capabilityRows", () => {
-  it("projects the servers, the plugins and the standalone skills from one seed", async () => {
-    writeConfig({ mcpServers: { github: { command: "npx", args: ["-y", "@scope/github"] } } });
+describe("defaultSessionCapabilities", () => {
+  it("projects the enabled plugins and standalone skills and the Settings MCP default", async () => {
+    writeConfig({
+      mcpServers: {
+        github: { command: "npx", args: ["-y", "@scope/github"] },
+        blocked: { command: "npx", args: ["blocked"], disabled: true },
+      },
+    });
     await install();
     const skillDir = join(root, "churn-analysis");
     writeSkillDir(skillDir, { name: "churn-analysis", description: "Predicts churn." });
     await installSkills(skillDir, { homeDir: home, configPath });
 
-    const fresh = capabilityRows(root);
-    // A plugin's own server is never a server row: it rides on the plugin row.
-    expect(fresh.servers).toEqual([{ name: "github", enabled: true, builtin: false }]);
-    expect(fresh.plugins).toEqual([{ name: "notfair", displayName: "NotFair", enabled: true }]);
-    expect(fresh.skills).toEqual([
-      { id: "churn-analysis", description: "Predicts churn.", source: skillDir, enabled: true },
-    ]);
-
-    // A seed that pins the source session's frozen set pre-fills every kind from it.
-    const pinned = capabilityRows(root, { mcp: {}, plugins: [], skills: [], subagents: true });
-    expect(pinned.plugins[0]?.enabled).toBe(false);
-    expect(pinned.skills[0]?.enabled).toBe(false);
-    expect(pinned.servers[0]?.enabled).toBe(true);
+    expect(defaultSessionCapabilities(root)).toEqual({
+      mcp: { disabledServers: ["blocked"] },
+      plugins: ["notfair"],
+      skills: ["churn-analysis"],
+      subagents: false,
+    });
   });
 });

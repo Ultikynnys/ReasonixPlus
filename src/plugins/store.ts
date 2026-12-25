@@ -41,8 +41,8 @@ export function pluginsRoot(homeDir?: string): string {
 }
 
 /** One installed plugin as the store sees it: manifest, skills and MCP entries.
- *  Whether a chat may use it is frozen per session, so `disabled` here is only the
- *  Settings default a new chat's picker starts from. */
+ *  Whether a chat has it enabled is stored per session, so `disabled` here is only the
+ *  Settings default a new chat starts from. */
 export interface PluginState {
   slug: string;
   dir: string;
@@ -111,7 +111,7 @@ function configOf(opts: PluginLookupOptions): ReasonixConfig {
   return opts.cfg ?? readConfig(opts.configPath);
 }
 
-/** Slugs Settings switched off: the enablement a new chat's picker starts from. */
+/** Slugs Settings switched off: the enablement a new chat starts from. */
 function disabledSlugs(cfg: ReasonixConfig): Set<string> {
   return new Set(cfg.pluginsDisabled ?? []);
 }
@@ -302,7 +302,7 @@ export function setPluginDisabled(
   return true;
 }
 
-/** Skills a session's frozen plugin set contributes, in slug order. Only the chosen
+/** Skills a session's enabled plugin set contributes, in slug order. Only the enabled
  *  plugins' manifests are read, so an unrelated broken plugin cannot affect a prompt. */
 export function pluginSkills(
   opts: PluginLookupOptions & { only: readonly string[] },

@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  capabilityRows,
-  chatCapabilitySeed,
+  defaultSessionCapabilities,
   ensureDesktopControlServer,
+  readSessionCapabilities,
   sessionMcpOverrides,
 } from "../src/cli/commands/desktop.js";
 import { createMcpRuntime } from "../src/cli/commands/mcp-runtime.js";
@@ -198,7 +198,7 @@ describe("chats that froze their MCP set before the server existed", () => {
     expect(loadSessionMeta("new-chat").mcp?.disabledServers).toBeUndefined();
   });
 
-  it("pre-fills Duplicate as off for a chat that froze before the server existed", () => {
+  it("keeps the desktop server off in a duplicate of a chat that froze before it existed", () => {
     ensureDesktopControlServer();
     ensureSessionDir("old-duplicate");
     patchSessionMeta("old-duplicate", {
@@ -206,37 +206,19 @@ describe("chats that froze their MCP set before the server existed", () => {
       mcp: { disabledServers: [] },
     });
 
-    const seed = chatCapabilitySeed({
-      rootDir: home,
-      currentSession: "old-duplicate",
-      subagents: false,
-    });
-    const rows = capabilityRows(home, seed).servers;
-    expect(rows.find((row) => row.name === DESKTOP_SERVER_NAME)?.enabled).toBe(false);
+    const source = readSessionCapabilities({ rootDir: home, currentSession: "old-duplicate" });
+    expect(source.mcp.disabledServers).toContain(DESKTOP_SERVER_NAME);
 
-    // A chat that answered after the seed and left it on keeps it on.
+    // A chat created after the seed and left it on keeps it on.
     ensureSessionDir("recent-chat");
     patchSessionMeta("recent-chat", { createdAt: SEEDED_AT + 60_000, mcp: {} });
-    const recent = chatCapabilitySeed({
-      rootDir: home,
-      currentSession: "recent-chat",
-      subagents: false,
-    });
-    expect(
-      capabilityRows(home, recent).servers.find((row) => row.name === DESKTOP_SERVER_NAME)?.enabled,
-    ).toBe(true);
+    const recent = readSessionCapabilities({ rootDir: home, currentSession: "recent-chat" });
+    expect(recent.mcp.disabledServers ?? []).not.toContain(DESKTOP_SERVER_NAME);
   });
 
-  it("offers the server off in a New chat picker", () => {
+  it("starts a new chat with the desktop server off", () => {
     ensureDesktopControlServer();
-    expect(
-      capabilityRows(home).servers.find((row) => row.name === DESKTOP_SERVER_NAME),
-    ).toMatchObject({
-      name: DESKTOP_SERVER_NAME,
-      displayName: "Computer Use",
-      enabled: false,
-      builtin: true,
-    });
+    expect(defaultSessionCapabilities(home).mcp.disabledServers).toContain(DESKTOP_SERVER_NAME);
   });
 
   it("never bridges it into a chat whose frozen set predates it", async () => {

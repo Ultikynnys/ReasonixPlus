@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A new tab opens on a workspace it has to be given, and the chat that workspace needs is
 // created by the first message: typing works before any session exists, and the message
-// that minted the chat is the turn the capability picker's answer releases.
+// that minted the chat runs the first turn immediately, without a capability gate.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -80,7 +80,7 @@ describe("desktop — a new tab's first message", () => {
     expect(screen.queryByPlaceholderText(/Ask the agent/)).toBeNull();
   });
 
-  it("creates the chat from the message and asks for that chat's capabilities", async () => {
+  it("creates the chat from the message and runs it without a capability gate", async () => {
     await bootPendingTab();
 
     // The pick applies to this tab and is persisted as a workspace switch.
@@ -109,29 +109,17 @@ describe("desktop — a new tab's first message", () => {
     // The echo is on screen before the daemon names the session.
     expect(screen.getByText("fix the build")).toBeTruthy();
 
-    // The send minted the chat, so its capability picker asks for THAT chat, and the
-    // message waits as its first turn.
+    // The send minted the chat and runs immediately: no setup dialog and no capability
+    // confirmation command stand between the message and the turn.
     await feed({ type: "$session_bound", name: "s-1" }, "t1");
-    await feed(
-      { type: "$mcp_setup", servers: [], plugins: [], skills: [], subagents: false },
-      "t1",
-    );
     await settle(30);
-    expect(screen.getByRole("dialog", { name: "Set up this chat" })).toBeTruthy();
-    // The gate parks the send; it does not close the composer the user is typing in.
-    expect((screen.getByPlaceholderText(/Ask the agent/) as HTMLTextAreaElement).disabled).toBe(
-      false,
-    );
-
-    await act(async () => {
-      screen.getByText("Confirm and start").click();
-    });
-    expect(sent.some((c) => c.cmd === "mcp_session_configure")).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent.some((c) => c.cmd === "mcp_session_configure")).toBe(false);
+    expect(screen.getByText("fix the build")).toBeTruthy();
 
     await feed({ type: "$ready" }, "t1");
     await feed({ type: "$turn_started" }, "t1");
     await settle(30);
-    expect(screen.queryByRole("dialog", { name: "Set up this chat" })).toBeNull();
     expect(screen.getByText("fix the build")).toBeTruthy();
   });
 

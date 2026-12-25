@@ -57,9 +57,9 @@ describe("PageSkills", () => {
     expect(screen.queryByText(/on in this chat/)).toBeNull();
   });
 
-  it("says that enablement is chosen per chat", () => {
+  it("says that existing chats change enablement in the Skills tab", () => {
     renderPage([]);
-    expect(screen.getByText(/chosen when that chat starts/)).toBeTruthy();
+    expect(screen.getByText(/Skills tab in the chat panel/)).toBeTruthy();
   });
 
   it("installs from the source field and clears it", () => {

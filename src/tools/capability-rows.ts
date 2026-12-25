@@ -10,7 +10,7 @@ import type { ToolRegistry } from "../tools.js";
 export type CapabilityKind = "mcp" | "skill" | "plugin";
 
 /** Whether the store gained or lost an entry. A host treats the two differently: a removal
- *  prunes what the chat already had, an install never adds anything to a live chat. */
+ *  prunes what the chat already had, an install leaves its enabled set unchanged. */
 export type CapabilityChange = "installed" | "removed";
 
 /** Report a store write to the host. A host failure must never turn a completed write into
@@ -27,11 +27,11 @@ export function notifyHost(
   }
 }
 
-/** What every install result must say. A chat's capability set is the user's choice at
- *  creation, so nothing these tools write can switch one on for the chat that wrote it. */
-export function freezeNote(kind: CapabilityKind): string {
-  const set = kind === "mcp" ? "MCP server" : kind;
-  return `This chat froze its ${set} set when it started, so the change reaches chats created after this one, where the user chooses what each chat may use.`;
+/** What every install result must say: a store write leaves this chat's enabled set
+ *  unchanged until the user flips the matching switch in the chat panel. */
+export function capabilityInstallNote(kind: CapabilityKind): string {
+  const label = kind === "mcp" ? "MCP server" : kind;
+  return `This chat's ${label} set is unchanged; enable the new ${label} in the chat panel to use it here.`;
 }
 
 export interface ServerRowOptions {

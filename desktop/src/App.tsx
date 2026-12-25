@@ -65,7 +65,6 @@ import {
 import { planLabelsBySession } from "./plan-labels";
 import {
   type BunInstall,
-  type CapabilityChoice,
   type CheckpointVerdict,
   type ChoiceVerdict,
   type ConfirmationChoice,
@@ -81,7 +80,6 @@ import {
   type McpAuthStatus,
   type McpExtensionCheck,
   type McpExtensionStatus,
-  type McpSetupServer,
   type McpSpecInfo,
   type MemoryDetail,
   type MemoryEntryInfo,
@@ -96,14 +94,13 @@ import {
   type PlaywrightManagedBrowser,
   type PlaywrightMcpConnectionMode,
   type PluginInfo,
-  type PluginSetupEntry,
   type ProviderUsage,
   type RevisionVerdict,
+  type SessionCapabilityKind,
   type SessionEventRecord,
   type SettingsPatch,
   type SettingsPayload,
   type SkillInfo,
-  type SkillSetupEntry,
   type SubagentProgressEvent,
   type TurnOutcome,
   type UserImageAttachment,
@@ -178,7 +175,6 @@ import { createComposerDraft } from "./ui/composer-draft";
 import { ContextPanel } from "./ui/context-panel";
 import { JobsPop } from "./ui/jobs-pop";
 import { activationHandler } from "./ui/keyboard";
-import { CapabilityDialog } from "./ui/mcp-setup";
 import type { SoundPackDraft } from "./ui/pack-wizard";
 import { SettingsModal, type PageId as SettingsPageId } from "./ui/settings";
 import { localizeShortcutText } from "./ui/shortcut";
@@ -682,17 +678,6 @@ type State = {
   plugins: PluginInfo[];
   /** Installed standalone skills ($skills) — the Settings > Skills inventory. */
   skills: SkillInfo[];
-  /** The session-start picker ($mcp_setup): the configured servers plus the subagent
-   *  pre-fill; null when this chat is not gating. */
-  mcpSetup: {
-    servers: McpSetupServer[];
-    plugins: PluginSetupEntry[];
-    skills: SkillSetupEntry[];
-    subagents: boolean;
-  } | null;
-  /** Bumped per `$mcp_setup` so the picker remounts on a re-issued gate (a failed
-   *  confirm re-arms it) instead of sitting on its own "starting" state. */
-  mcpSetupRevision: number;
   mcpExtensionStatus: McpExtensionStatus | null;
   mcpExtensionCheck: McpExtensionCheck | null;
   mailAuth: MailAuthState | null;
@@ -2548,7 +2533,7 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
       };
     }
     case "$ready":
-      return { ...state, ready: true, needsSetup: false, setupMessage: null, mcpSetup: null };
+      return { ...state, ready: true, needsSetup: false, setupMessage: null };
     case "$workspace_initialized":
       return {
         ...state,
@@ -2558,14 +2543,13 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
         ),
       };
     case "$needs_setup":
-      // Either side of the `$ready` fork resolves the session-start picker: a chat
-      // that still needs a credential must not keep the dialog waiting on `$ready`.
+      // A chat that still needs a credential lands on the setup screen rather than
+      // waiting for a `$ready` that will never come.
       return {
         ...state,
         needsSetup: true,
         ready: false,
         setupMessage: ev.message ?? null,
-        mcpSetup: null,
         ...gatedSendPatch(state, ev.message),
       };
     case "$turn_complete": {
@@ -2853,20 +2837,6 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
         },
       };
     }
-    case "$mcp_setup":
-      return {
-        ...state,
-        // The picker withholds `$ready`: this chat cannot run until its capability
-        // answer lands, so a send now parks instead of reaching the agent.
-        ready: false,
-        mcpSetup: {
-          servers: Array.isArray(ev.servers) ? ev.servers : [],
-          plugins: Array.isArray(ev.plugins) ? ev.plugins : [],
-          skills: Array.isArray(ev.skills) ? ev.skills : [],
-          subagents: ev.subagents === true,
-        },
-        mcpSetupRevision: state.mcpSetupRevision + 1,
-      };
     case "$mcp_specs":
       return {
         ...state,
@@ -2998,8 +2968,8 @@ function applyIncomingInner(state: State, ev: IncomingEvent): State {
         settings: {
           ...snapshot,
           contextTokens: snapshot.contextTokens ?? null,
-          // Frozen per session, and absent reads as off: a daemon that predates the
-          // field minted nothing with the tool, so there is no picker to keep.
+          // Session-owned, and absent reads as off: a daemon that predates the field
+          // had no spawn tool in that chat.
           subagents: snapshot.subagents ?? false,
           elevationEnabled: snapshot.elevationEnabled ?? false,
           repetitionGuardEnabled: snapshot.repetitionGuardEnabled ?? false,
@@ -3850,8 +3820,6 @@ const TabRuntime = memo(function TabRuntime({
     mcpBridged: false,
     plugins: [],
     skills: [],
-    mcpSetup: null,
-    mcpSetupRevision: 0,
     mcpExtensionStatus: null,
     mcpExtensionCheck: null,
     mailAuth: null,
@@ -3908,10 +3876,6 @@ const TabRuntime = memo(function TabRuntime({
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("composer");
   const [voiceAvailable, setVoiceAvailable] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
-  // The header's Duplicate button asks this tab's ONE capability dialog, the same one the
-  // session-start gate raises; `$mcpSetup` outranks it because a gated chat has no
-  // messages, so the two never compete for the screen.
-  const [duplicateAsk, setDuplicateAsk] = useState(false);
   // The composer can take the whole main area instead of sharing it with the
   // transcript, for long prompts.
   const [composerExpanded, setComposerExpanded] = useState(false);
@@ -4109,6 +4073,16 @@ const TabRuntime = memo(function TabRuntime({
   );
   const toggleMcpServer = useCallback(
     (name: string, disabled: boolean) => sendRpc({ cmd: "mcp_specs_toggle", name, disabled }),
+    [sendRpc],
+  );
+  const toggleSessionCapability = useCallback(
+    (kind: SessionCapabilityKind, id: string | undefined, enabled: boolean) => {
+      if (kind === "subagents") {
+        sendRpc({ cmd: "session_capability_toggle", kind, enabled });
+        return;
+      }
+      sendRpc({ cmd: "session_capability_toggle", kind, id: id ?? "", enabled });
+    },
     [sendRpc],
   );
   const requestPlugins = useCallback(() => sendRpc({ cmd: "plugins_get" }), [sendRpc]);
@@ -5092,33 +5066,26 @@ const TabRuntime = memo(function TabRuntime({
   }, [state.messages, session, appendNotice]);
 
   // Duplicate this conversation into a new trimmed session that starts on the SAME
-  // models and continues by itself: the popover already asked which MCP servers and
-  // whether subagents the copy may use, so the daemon seeds it with that answer.
-  const duplicateSession = useCallback(
-    (answer: CapabilityChoice) => {
-      // A create already in flight would stack a second session on the workspace.
-      if (sessionsMutation !== null) return;
-      const md = formatConversationMarkdown(state.messages, t("app.exportUserLabel"), {
-        maxToolOutputLines: 3,
-      });
-      if (!md) {
-        appendNotice(t("app.toast.emptySession"));
-        return;
-      }
-      // No success notice here: the clone exists when the backend says it minted one,
-      // which is what the answered snapshot carries.
-      startSessionMutation({ kind: "create", origin: "duplicate" }, (requestId) => ({
-        cmd: "duplicate_session",
-        markdown: md,
-        enabled: answer.servers,
-        plugins: answer.plugins,
-        skills: answer.skills,
-        subagents: answer.subagents,
-        requestId,
-      }));
-    },
-    [appendNotice, sessionsMutation, startSessionMutation, state.messages],
-  );
+  // models and continues by itself. The clone inherits this session's current
+  // capabilities; adjust them afterward in Parameters or the chat panel tabs.
+  const duplicateSession = useCallback(() => {
+    // A create already in flight would stack a second session on the workspace.
+    if (sessionsMutation !== null) return;
+    const md = formatConversationMarkdown(state.messages, t("app.exportUserLabel"), {
+      maxToolOutputLines: 3,
+    });
+    if (!md) {
+      appendNotice(t("app.toast.emptySession"));
+      return;
+    }
+    // No success notice here: the clone exists when the backend says it minted one,
+    // which is what the answered snapshot carries.
+    startSessionMutation({ kind: "create", origin: "duplicate" }, (requestId) => ({
+      cmd: "duplicate_session",
+      markdown: md,
+      requestId,
+    }));
+  }, [appendNotice, sessionsMutation, startSessionMutation, state.messages]);
 
   // Sessions whose agent is ACTIVELY RUNNING (a turn in flight) in any tab on
   // this tab's workspace — the sidebar dots one per running session. A merely
@@ -5353,7 +5320,7 @@ const TabRuntime = memo(function TabRuntime({
     [onSessionPatch, state.settings?.workspaceDir, sendRpc],
   );
 
-  const askDuplicate = useCallback(() => setDuplicateAsk(true), []);
+  const askDuplicate = useCallback(() => duplicateSession(), [duplicateSession]);
 
   const openWorkdir = useCallback(
     (anchor: { top?: number; bottom?: number; left: number }) => {
@@ -5793,6 +5760,7 @@ const TabRuntime = memo(function TabRuntime({
           plugins={view.plugins}
           onRequestSkills={requestSkills}
           onRequestPlugins={requestPlugins}
+          onToggleCapability={toggleSessionCapability}
           onReadMemory={readMemory}
           onWriteMemory={writeMemory}
           onDeleteMemory={deleteMemory}
@@ -5856,48 +5824,6 @@ const TabRuntime = memo(function TabRuntime({
           onRemove={onRemoveWorkspace}
           onBrowse={pickWorkspace}
         />
-
-        {state.mcpSetup || duplicateAsk ? (
-          <CapabilityDialog
-            key={state.mcpSetup ? `setup-${state.mcpSetupRevision}` : "duplicate"}
-            title={state.mcpSetup ? "Set up this chat" : t("app.titlebar.duplicateSession")}
-            servers={
-              state.mcpSetup ? state.mcpSetup.servers : (state.settings?.capabilityPrefill ?? [])
-            }
-            plugins={
-              state.mcpSetup ? state.mcpSetup.plugins : (state.settings?.pluginPrefill ?? [])
-            }
-            skills={state.mcpSetup ? state.mcpSetup.skills : (state.settings?.skillPrefill ?? [])}
-            subagents={
-              state.mcpSetup ? state.mcpSetup.subagents : state.settings?.subagents === true
-            }
-            emptyHint={state.mcpSetup ? undefined : t("app.duplicate.noServers")}
-            confirmLabel={state.mcpSetup ? "Confirm and start" : t("app.duplicate.confirm")}
-            busyLabel={state.mcpSetup ? "Starting session" : undefined}
-            dismissLabel={state.mcpSetup ? "Cancel" : t("app.duplicate.back")}
-            onConfirm={
-              state.mcpSetup
-                ? (answer) =>
-                    sendRpc({
-                      cmd: "mcp_session_configure",
-                      enabled: answer.servers,
-                      plugins: answer.plugins,
-                      skills: answer.skills,
-                      subagents: answer.subagents,
-                    })
-                : (answer) => {
-                    duplicateSession(answer);
-                    setDuplicateAsk(false);
-                  }
-            }
-            // Cancel discards the freshly minted session; its tab stays.
-            onCancel={
-              state.mcpSetup
-                ? () => sendRpc({ cmd: "mcp_session_cancel" })
-                : () => setDuplicateAsk(false)
-            }
-          />
-        ) : null}
 
         {settingsOpen && state.settings ? (
           <SettingsModal

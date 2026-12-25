@@ -169,7 +169,7 @@ describe("plugin inventory in the prompt", () => {
       expect(prompt).toContain("- NotFair (notfair) 0.27.17 - enabled here. Ships 48 skills");
       expect(prompt).toContain("`/plugins/notfair/skills`");
       expect(prompt).toContain("- Other (other) - not enabled here. Ships 0 skills.");
-      expect(prompt).toContain("usable only in a chat whose start enabled it");
+      expect(prompt).toContain("usable only in a chat that has it enabled");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -274,7 +274,7 @@ describe("refreshTabSystemPrompt with installed skills", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  /** A chat whose meta was frozen at its session-start confirm. */
+  /** A chat whose meta stores its capability set. */
   function frozenChat(name: string, plugins: string[], skills: string[] = []): string {
     ensureSessionDir(name);
     patchSessionMeta(name, { mcp: {}, plugins, skills });

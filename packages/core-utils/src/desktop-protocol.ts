@@ -718,7 +718,7 @@ export interface McpSpecInfo extends McpServerBaseInfo {
   parseError?: string;
   /** Server-level DEFAULT from config (Settings) — true while disabled, even before first bridge. */
   disabled?: boolean;
-  /** THIS session's server-level disable, frozen at chat creation. Absent = follow the default. */
+  /** THIS session's disable. Absent = follow the server's effective enablement. */
   sessionDisabled?: boolean;
   /** Reasonix+-managed server (currently Playwright) — disableable and
    *  reconfigureable through its card, but never removable from the list. */
@@ -772,11 +772,11 @@ export interface PluginInfo {
   defaultPrompt: string[];
   /** Install source as recorded (git URL or local path). */
   source?: string;
-  /** True when THIS chat froze the plugin at its session-start confirm. Read-only here:
-   *  the card's Enable/Disable edits the default for later chats instead. */
+  /** True while THIS chat has the plugin enabled. Settings edits the default for later
+   *  chats; the chat panel switch edits this session's set. */
   active: boolean;
   /** Settings default, edited by the card's Enable/Disable control: true switches the
-   *  plugin off for chats created from now on. A chat's frozen set still decides. */
+   *  plugin off for chats created from now on. A chat's own set still decides. */
   disabled?: boolean;
   /** Manifest read failure; the card still renders so the plugin can be removed. */
   error?: string;
@@ -801,10 +801,9 @@ export interface SkillInfo {
   /** Absolute path to its SKILL.md. */
   path: string;
   /** Which install brought it in, when the store recorded one. Settings groups the skills of
-   *  one source behind a single card and the picker behind a single switch. */
+   *  one source behind a single card and the chat panel switch behind one row. */
   source?: string;
-  /** True when THIS chat froze the skill at its session-start confirm. Read-only:
-   *  enablement is chosen there, never from the settings page. */
+  /** True while THIS chat has the standalone skill enabled. */
   active: boolean;
   /** Read failure; the card still renders so the skill can be removed. */
   error?: string;
@@ -815,72 +814,8 @@ export interface SkillsEvent {
   skills: SkillInfo[];
 }
 
-/** One configured MCP server offered in the fresh-chat setup picker — `enabled`
- *  is the pre-filled state: the Settings default for a new chat, or the source
- *  session's frozen set for a duplicate. */
-export interface McpSetupServer {
-  name: string;
-  /** Label the picker shows; `name` remains the value the confirm freezes. */
-  displayName?: string;
-  enabled: boolean;
-  builtin: boolean;
-}
-
-/** One installed plugin offered in the same picker. Plugin enablement is a session
- *  capability like the MCP set: chosen once at chat start and frozen in the session
- *  meta, because flipping it mid-chat would rewrite the cached prompt prefix. */
-export interface PluginSetupEntry {
-  /** Plugin slug — the value the confirm freezes. */
-  name: string;
-  displayName: string;
-  /** Pre-filled state: the Settings default for a new chat, or the source session's
-   *  frozen set for a duplicate. */
-  enabled: boolean;
-}
-
-/** One installed standalone skill offered in the same picker. Plugin skills are never
- *  offered here: enabling the plugin is what brings them, so the picker cannot grow one
- *  row per skill a plugin ships. */
-export interface SkillSetupEntry {
-  /** Skill id — the value the confirm freezes. */
-  id: string;
-  /** One-line summary, so the row can say what the skill is for. */
-  description?: string;
-  /** Which install brought it in, so the picker offers one switch per repository instead of
-   *  one per skill. Absent for an install that predates the record. */
-  source?: string;
-  /** Pre-filled state: on for a new chat, the source session's set for a duplicate. */
-  enabled: boolean;
-}
-
-/** Session-start setup prompt: the capabilities a fresh chat must confirm before it
- *  can run. The MCP set, the plugin set, the standalone skill set and the subagent flag
- *  are all frozen by that one answer. A new chat and a duplicated session both get this
- *  prompt. */
-export interface McpSetupEvent {
-  type: "$mcp_setup";
-  servers: McpSetupServer[];
-  /** Installed plugins, pre-filled for this chat. Their skills and MCP servers arrive
-   *  with them, so they get no rows of their own. */
-  plugins: PluginSetupEntry[];
-  /** Installed standalone skills, pre-filled for this chat. */
-  skills: SkillSetupEntry[];
-  /** Pre-filled subagent flag: off for a new chat, inherited from the source session
-   *  when the chat was opened by duplicating one. */
-  subagents: boolean;
-}
-
-/** What the capability dialog answers: exactly the four sections it shows. One shape for
- *  both askers (the session-start gate and Duplicate), so a new capability cannot be
- *  wired into one and forgotten in the other. Plugin skills and plugin servers are never
- *  listed: they arrive with the plugin slug. */
-export interface CapabilityChoice {
-  /** Names of the MCP servers this chat may use. */
-  servers: string[];
-  plugins: string[];
-  skills: string[];
-  subagents: boolean;
-}
+/** A session capability that can be toggled live from the chat panel. */
+export type SessionCapabilityKind = "mcp" | "plugin" | "skill" | "subagents";
 
 /** Managed Playwright browser modes live in their own leaf module so the search
  *  registry can read them without depending on this protocol. */
@@ -1386,9 +1321,8 @@ export interface SettingsEvent {
   /** Range the context slider may state for this tab's model; absent = [128K, 1M]. A
    *  provider that serves its own window (`--ctx-size`) allows smaller values. */
   contextTokensBounds?: { min: number; max: number };
-  /** Whether THIS session was minted with the subagent tool — the frozen per-chat
-   *  capability. Drives whether the composer offers the subagent model picker at
-   *  all: without the tool the choice has no effect. */
+  /** Whether THIS session currently has the subagent tool enabled. Drives whether
+   *  the composer offers the subagent model picker at all. */
   subagents?: boolean;
   /** Whether `run_command` may run commands elevated via Windows UAC. Defaults to false. */
   elevationEnabled?: boolean;
@@ -1412,15 +1346,6 @@ export interface SettingsEvent {
   /** When true, a duplicated session runs one continuation turn; default on (the clone
    *  continues by itself), opt-out for anyone who wants the blob parked. */
   duplicateSessionAutoProceed?: boolean;
-  /** The capability rows a clone of THIS chat would start with: its own frozen MCP set
-   *  and subagent flag, or the Settings default when the chat has none yet. One
-   *  projection (`capabilityPrefill`), so the Duplicate popover cannot drift from what
-   *  the clone's session meta freezes. */
-  capabilityPrefill?: McpSetupServer[];
-  /** Plugin rows for that same popover, from the chat's frozen plugin set. */
-  pluginPrefill?: PluginSetupEntry[];
-  /** Standalone skill rows for that same popover, from the chat's frozen skill set. */
-  skillPrefill?: SkillSetupEntry[];
   baseUrl?: string;
   apiKeyPrefix?: string;
   workspaceDir: string;
@@ -2026,8 +1951,8 @@ export type OutgoingCommand = { tabId?: string } & (
   /** Install one plugin from `owner/repo`, a git URL, or a local directory path. */
   | { cmd: "plugins_install"; source: string }
   | { cmd: "plugins_uninstall"; name: string }
-  /** Edit one plugin's Settings default: the enablement a NEW chat starts from. A live
-   *  chat's frozen set is untouched, exactly like `mcp_specs_toggle`. */
+  /** Edit one plugin's Settings default: the enablement a NEW chat starts from. Existing
+   *  chats toggle their own plugin set through `session_capability_toggle`. */
   | { cmd: "plugins_toggle"; slug: string; disabled: boolean }
   /** Standalone skill inventory for the Settings > Skills page. */
   | { cmd: "skills_get" }
@@ -2047,17 +1972,15 @@ export type OutgoingCommand = { tabId?: string } & (
       reserved?: string[];
     }
   | { cmd: "sound_pack_remove"; id: string }
-  /** Confirm a fresh chat's capabilities — enabled MCP servers, plugins, standalone skills
-   *  and the subagent flag — freezing them in its session meta and unlocking it. */
+  /** Toggle one capability for the addressed session, or for a pending new tab's
+   *  defaults when no session is bound yet. */
+  | { cmd: "session_capability_toggle"; kind: "subagents"; enabled: boolean }
   | {
-      cmd: "mcp_session_configure";
-      enabled: string[];
-      subagents: boolean;
-      plugins: string[];
-      skills: string[];
+      cmd: "session_capability_toggle";
+      kind: "mcp" | "plugin" | "skill";
+      id: string;
+      enabled: boolean;
     }
-  /** Abandon a fresh chat before its MCP set is confirmed — deletes that session; its workspace tab stays. */
-  | { cmd: "mcp_session_cancel" }
   | { cmd: "mcp_extension_status" }
   | {
       cmd: "mcp_extension_configure";
@@ -2107,21 +2030,11 @@ export type OutgoingCommand = { tabId?: string } & (
   /** Duplicate the current conversation as a new truncated session on the SAME models.
    *  `markdown` is the current session's export body; the daemon trims it to the last
    *  `duplicateSessionTokens` tokens and runs it as the clone's first turn (unless
-   *  `duplicateSessionAutoProceed` was turned off). `enabled` is the capability answer
-   *  the Duplicate popover collected: the clone is minted with it already frozen, so it
-   *  never re-asks. A caller that omits `enabled` falls back to the `$mcp_setup` picker,
-   *  pre-filled with this session's frozen capabilities. */
+   *  `duplicateSessionAutoProceed` was turned off). The clone inherits this session's
+   *  current MCP, plugin, skill and subagent set without prompting. */
   | {
       cmd: "duplicate_session";
       markdown: string;
-      /** Names of the configured MCP servers the clone may use. */
-      enabled?: string[];
-      /** Slugs of the plugins the clone may use. */
-      plugins?: string[];
-      /** Ids of the standalone skills the clone may use. */
-      skills?: string[];
-      /** Whether the clone may spawn subagents. */
-      subagents?: boolean;
       /** Answered like `new_chat`: the clone's mint, or the refusal that stopped it. */
       requestId: string;
     }

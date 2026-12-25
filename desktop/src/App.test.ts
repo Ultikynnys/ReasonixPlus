@@ -1539,51 +1539,6 @@ describe("Desktop App reducer — usage", () => {
     expect(next.usage.liveLogTokens).toBe(42);
   });
 
-  it("$mcp_setup records the session-start picker and $ready clears it", () => {
-    const withSetup = reduce(initialState(), {
-      t: "incoming",
-      event: {
-        type: "$mcp_setup",
-        servers: [
-          { name: "playwright", enabled: true, builtin: true },
-          { name: "github", enabled: false, builtin: false },
-        ],
-        plugins: [{ name: "notfair", displayName: "NotFair", enabled: true }],
-        skills: [{ id: "churn-analysis", description: "Predicts churn.", enabled: false }],
-        subagents: true,
-      },
-    });
-    expect(withSetup.mcpSetup).toEqual({
-      servers: [
-        { name: "playwright", enabled: true, builtin: true },
-        { name: "github", enabled: false, builtin: false },
-      ],
-      plugins: [{ name: "notfair", displayName: "NotFair", enabled: true }],
-      skills: [{ id: "churn-analysis", description: "Predicts churn.", enabled: false }],
-      subagents: true,
-    });
-
-    const unlocked = reduce(withSetup, { t: "incoming", event: { type: "$ready" } });
-    expect(unlocked.ready).toBe(true);
-    expect(unlocked.mcpSetup).toBeNull();
-  });
-
-  it("$mcp_setup bumps the picker revision, so a re-armed gate remounts the dialog", () => {
-    const gated = reduce(initialState(), {
-      t: "incoming",
-      event: { type: "$mcp_setup", servers: [], plugins: [], skills: [], subagents: false },
-    });
-    expect(gated.mcpSetupRevision).toBe(initialState().mcpSetupRevision + 1);
-
-    // A failed confirm re-emits the same payload; the bump is what lets the picker
-    // leave its own "starting" state and become answerable again.
-    const rearmed = reduce(gated, {
-      t: "incoming",
-      event: { type: "$mcp_setup", servers: [], plugins: [], skills: [], subagents: false },
-    });
-    expect(rearmed.mcpSetupRevision).toBe(gated.mcpSetupRevision + 1);
-  });
-
   it("$skills replaces the standalone inventory", () => {
     const listed = reduce(initialState(), {
       t: "incoming",
@@ -1614,18 +1569,13 @@ describe("Desktop App reducer — usage", () => {
     expect(cleared.skills).toEqual([]);
   });
 
-  it("$needs_setup also resolves the picker, so an uncredentialed chat is never stuck on it", () => {    const gated = reduce(initialState(), {
-      t: "incoming",
-      event: { type: "$mcp_setup", servers: [], plugins: [], skills: [], subagents: false },
-    });
-    expect(gated.mcpSetup).toEqual({ servers: [], plugins: [], skills: [], subagents: false });
-
-    const resolved = reduce(gated, {
+  it("$needs_setup marks the chat as awaiting credentials", () => {
+    const resolved = reduce(initialState(), {
       t: "incoming",
       event: { type: "$needs_setup", reason: "no_api_key" },
     });
-    expect(resolved.mcpSetup).toBeNull();
     expect(resolved.needsSetup).toBe(true);
+    expect(resolved.ready).toBe(false);
   });
 
   const SETUP_MESSAGE = "Not configured yet — add an OpenRouter API key in Settings → Models.";
@@ -2032,7 +1982,6 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
   it("carries the pack, bounds, duplicate controls and prefill rows from $settings", () => {
     // The daemon owns every one of these values, so its echo has to reach state: the pack
     // the Sound page marks active, the slider range it allows, the Duplicate controls it
-    // seeds, and the capability rows the start-of-chat picker offers.
     const bounds = { min: 32_000, max: 128_000 };
     const echo = {
       type: "$settings" as const,
@@ -2047,8 +1996,6 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
       contextTokensBounds: bounds,
       duplicateSessionTokens: 24_000,
       duplicateSessionAutoProceed: false,
-      pluginPrefill: [{ name: "seo-agent", displayName: "SEO Agent", enabled: true }],
-      skillPrefill: [{ id: "churn-analysis", description: "Predicts churn.", enabled: false }],
       version: "0.50.1",
     };
     const state = reduce(initialState(), { t: "incoming", event: echo });
@@ -2063,12 +2010,6 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
     expect(state.settings?.contextTokensBounds).toEqual(bounds);
     expect(state.settings?.duplicateSessionTokens).toBe(24_000);
     expect(state.settings?.duplicateSessionAutoProceed).toBe(false);
-    expect(state.settings?.pluginPrefill).toEqual([
-      { name: "seo-agent", displayName: "SEO Agent", enabled: true },
-    ]);
-    expect(state.settings?.skillPrefill).toEqual([
-      { id: "churn-analysis", description: "Predicts churn.", enabled: false },
-    ]);
 
     // A cleared selection reaches the UI the same way, instead of being left behind.
     const cleared = reduce(state, { t: "incoming", event: { ...echo, soundPackId: undefined } });
@@ -2213,34 +2154,8 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
     expect(noOverride.settings?.subagentModel).toBeUndefined();
   });
 
-  it("carries the capability rows the Duplicate popover offers from $settings", () => {
-    // The popover renders state.settings.capabilityPrefill; a $settings frame that
-    // drops it makes a chat with servers configured read as having none.
-    const rows = [
-      { name: "playwright", enabled: true, builtin: true },
-      { name: "ghidra", enabled: false, builtin: false },
-    ];
-    const next = reduce(initialState(), {
-      t: "incoming",
-      event: {
-        type: "$settings",
-        reasoningEffort: "high",
-        editMode: "follow",
-        quickSendId: "proceed",
-        quickSends: [],
-        workspaceDir: "/workspace",
-        recentWorkspaces: [],
-        model: "deepseek-v4-pro",
-        capabilityPrefill: rows,
-        version: "0.50.1",
-      },
-    });
-    expect(next.settings?.capabilityPrefill).toEqual(rows);
-  });
-
-  it("stores the session's frozen subagent capability from $settings", () => {
-    // The composer's subagent model picker keys off this, and the capability is
-    // frozen at chat creation.
+  it("stores the session's subagent capability from $settings", () => {
+    // The composer's subagent model picker keys off this session setting.
     const settingsEvent = (subagents?: boolean) => ({
       type: "$settings" as const,
       reasoningEffort: "high" as const,

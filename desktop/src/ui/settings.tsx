@@ -419,7 +419,7 @@ export function SettingsModal({
   onToggleMcpServer: (name: string, disabled: boolean) => void;
   onInstallPlugin: (source: string) => void;
   onUninstallPlugin: (name: string) => void;
-  /** Edit one plugin's Settings default: what a new chat's picker starts from. */
+  /** Edit one plugin's Settings default: what a new chat starts from. */
   onTogglePlugin: (slug: string, disabled: boolean) => void;
   /** Re-request the plugin inventory (the section calls this when it opens). */
   onRequestPlugins: () => void;
@@ -2153,7 +2153,7 @@ function RemoveAction({ label, onRemove }: { label: string; onRemove: () => void
 }
 
 /** The Enable/Disable pair a Settings card uses to flip a capability's DEFAULT: an MCP
- *  server and a plugin answer the same click the same way, and a new chat's picker reads
+ *  server and a plugin answer the same click the same way, and a new chat reads
  *  whichever one wrote it. */
 function DefaultToggle({
   disabled,
@@ -3760,7 +3760,7 @@ export function PagePlugins({
   plugins: PluginInfo[];
   onInstall: (source: string) => void;
   onUninstall: (name: string) => void;
-  /** Edit one plugin's Settings default: what a new chat's picker starts from. */
+  /** Edit one plugin's Settings default: what a new chat starts from. */
   onToggle: (slug: string, disabled: boolean) => void;
   onRequest: () => void;
   mcpAuth: McpAuthStatus | null;

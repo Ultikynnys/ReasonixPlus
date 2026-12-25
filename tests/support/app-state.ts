@@ -52,8 +52,6 @@ export function baseAppState(overrides: Partial<AppState> = {}): AppState {
     mcpBridged: false,
     plugins: [],
     skills: [],
-    mcpSetup: null,
-    mcpSetupRevision: 0,
     mcpExtensionStatus: null,
     mcpExtensionCheck: null,
     mailAuth: null,

@@ -28,6 +28,7 @@ import type {
   MemoryDetail,
   MemoryEntryInfo,
   PluginInfo,
+  SessionCapabilityKind,
   SessionEventRecord,
   SettingsPatch,
   SkillInfo,
@@ -109,6 +110,13 @@ function LegendItem({
   );
 }
 
+/** Toggle one capability on the bound session (or a new tab's pending defaults). */
+type CapabilityToggleFn = (
+  kind: SessionCapabilityKind,
+  id: string | undefined,
+  enabled: boolean,
+) => void;
+
 export function ContextPanel({
   settings,
   usage,
@@ -122,6 +130,7 @@ export function ContextPanel({
   plugins = [],
   onRequestSkills,
   onRequestPlugins,
+  onToggleCapability,
   onReadMemory,
   onWriteMemory,
   onDeleteMemory,
@@ -155,15 +164,16 @@ export function ContextPanel({
   memory: MemoryEntryInfo[];
   memoryDetail: MemoryDetail | null;
   memoryResult: { ok: boolean; message: string } | null;
-  /** Standalone skills installed for every workspace; a chat's enabled set is frozen at
-   *  its session-start confirm, so this inventory is read-only. */
+  /** Standalone skills installed for every workspace, with this chat's enabled state. */
   skills?: SkillInfo[];
-  /** Installed plugins with what each ships; enablement is chosen per chat, not here. */
+  /** Installed plugins with what each ships and this chat's enabled state. */
   plugins?: PluginInfo[];
   /** Re-request the skill inventory when the Skills tab opens. */
   onRequestSkills?: () => void;
   /** Re-request the plugin inventory when the Plugins tab opens. */
   onRequestPlugins?: () => void;
+  /** Toggle one capability on the bound session (or on a new tab's pending defaults). */
+  onToggleCapability?: CapabilityToggleFn;
   onReadMemory: (path: string) => void;
   onWriteMemory: (
     scope: "global" | "project",
@@ -215,7 +225,10 @@ export function ContextPanel({
   // opening a folded inventory. The skills count includes what a running plugin ships,
   // since the Skills tab lists those rows too. One fold serves the Skills tab and its badge,
   // memoized on the inventories so a streaming usage tick cannot rebuild it.
-  const skillTabs = useMemo(() => skillGroups(skills, plugins), [skills, plugins]);
+  const skillTabs = useMemo(
+    () => skillGroups(skills, plugins, onToggleCapability),
+    [skills, plugins, onToggleCapability],
+  );
   const tabCounts: Partial<Record<Tab, { count: number; title: TKey }>> = {
     mcp: { count: enabledMcpServers, title: "contextPanel.mcpEnabledServers" },
     skills: { count: groupedSkillCount(skillTabs), title: "contextPanel.skillsEnabled" },
@@ -374,9 +387,21 @@ export function ContextPanel({
             </>
           )}
           {tab === "parameters" && (
-            <CtxParameters settings={settings} usage={usage} onSaveSettings={onSaveSettings} />
+            <CtxParameters
+              settings={settings}
+              usage={usage}
+              onToggleCapability={onToggleCapability}
+              onSaveSettings={onSaveSettings}
+            />
           )}
-          {tab === "mcp" && <CtxMcp specs={mcpSpecs} bridged={mcpBridged} />}
+          {tab === "mcp" && (
+            <CtxMcp
+              specs={mcpSpecs}
+              plugins={plugins}
+              bridged={mcpBridged}
+              onToggle={onToggleCapability}
+            />
+          )}
           {tab === "skills" && (
             <CtxSkills
               groups={skillTabs}
@@ -384,7 +409,13 @@ export function ContextPanel({
               onRequestPlugins={onRequestPlugins}
             />
           )}
-          {tab === "plugins" && <CtxPlugins plugins={plugins} onRequest={onRequestPlugins} />}
+          {tab === "plugins" && (
+            <CtxPlugins
+              plugins={plugins}
+              onToggle={onToggleCapability}
+              onRequest={onRequestPlugins}
+            />
+          )}
           {tab === "memory" && (
             <CtxMemory
               entries={memory}
@@ -1531,10 +1562,12 @@ function CtxToggleRow({
 function CtxParameters({
   settings,
   usage,
+  onToggleCapability,
   onSaveSettings,
 }: {
   settings: Settings | null;
   usage: UsageStats;
+  onToggleCapability?: CapabilityToggleFn;
   onSaveSettings?: (patch: SettingsPatch) => void;
 }) {
   const bounds = settings?.contextTokensBounds ?? { min: 128_000, max: 1_000_000 };
@@ -1691,6 +1724,21 @@ function CtxParameters({
         onToggle={(enabled) => onSaveSettings?.({ repetitionGuardEnabled: enabled })}
         onAriaLabel={t("contextPanel.enableRepetitionGuard")}
         offAriaLabel={t("contextPanel.disableRepetitionGuard")}
+      />
+
+      <CtxToggleRow
+        label={t("contextPanel.subagents")}
+        desc={
+          settings?.subagents === true
+            ? t("contextPanel.subagentsEnabledDesc")
+            : t("contextPanel.subagentsDisabledDesc")
+        }
+        onLabel={t("contextPanel.subagentsEnabled")}
+        offLabel={t("contextPanel.subagentsDisabled")}
+        enabled={settings?.subagents === true}
+        onToggle={(enabled) => onToggleCapability?.("subagents", undefined, enabled)}
+        onAriaLabel={t("contextPanel.enableSubagents")}
+        offAriaLabel={t("contextPanel.disableSubagents")}
       />
 
       {settings?.subagents === true ? (
@@ -1870,14 +1918,53 @@ type CapabilityItem = {
    *  or a list scoped to one source by the picker above it). */
   origin?: Origin;
   owner?: string;
-  /** Live health of the row, drawn as a dot. Omitted where every listed row is by definition
-   *  running, which is what the Skills and Plugins tabs show. */
+  /** Live health of the row, drawn as a dot. */
   state?: "ok" | "off" | "pending";
   /** What the state dot means, for its hover title. */
   stateTitle?: string;
   /** Hover title for the whole row: a path, a plugin slug. */
   title?: string;
+  /** Optional enable switch for a session capability row. */
+  toggle?: {
+    enabled: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+    title?: string;
+  };
 };
+
+/** One switch shared by every capability row and group. */
+function CapabilitySwitch({
+  on,
+  label,
+  onToggle,
+  disabled,
+  title,
+}: {
+  on: boolean;
+  label: string;
+  onToggle: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className="toggle"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      data-on={on}
+      disabled={disabled}
+      title={title}
+      style={{ flexShrink: 0 }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+    />
+  );
+}
 
 /** A fold of an inventory: the skills one install delivered, or one plugin's bundle. Its head
  *  opens it, so a repository of twenty skills reads as one card instead of twenty rows. */
@@ -1887,10 +1974,18 @@ type CapabilityGroup = {
   /** Where the rows came from, shown once the fold is open. */
   meta?: ReactNode;
   items: CapabilityItem[];
+  /** How many members of the group are enabled, for the Skills tab summary and badge. */
+  enabledCount?: number;
+  /** Optional group-level enable switch. */
+  toggle?: {
+    enabled: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+    title?: string;
+  };
 };
 
-/** One inventory row: the icon, the name, its muted lines, and whatever tags or dot the
- *  inventory gives it. */
+/** One inventory row: the icon, the name, its muted lines, tags, health dot and switch. */
 function CapabilityRow({ item }: { item: CapabilityItem }) {
   return (
     <div style={{ marginBottom: 6 }} title={item.title}>
@@ -1905,6 +2000,15 @@ function CapabilityRow({ item }: { item: CapabilityItem }) {
         {item.state ? (
           <span className="status" data-s={item.state} title={item.stateTitle} />
         ) : null}
+        {item.toggle ? (
+          <CapabilitySwitch
+            on={item.toggle.enabled}
+            label={item.name}
+            onToggle={item.toggle.onToggle}
+            disabled={item.toggle.disabled}
+            title={item.toggle.title}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -1912,24 +2016,48 @@ function CapabilityRow({ item }: { item: CapabilityItem }) {
 
 /** One folded group of an inventory. A group holding many rows starts closed, so the tab
  *  lists its groups rather than their contents; a single-row group is not a group at all and
- *  the caller renders it flat. */
+ *  the caller renders it flat. The expand button and the group switch stay siblings so a
+ *  switch click never folds the card. */
 function CapabilityGroupCard({ group }: { group: CapabilityGroup }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="ctx-group">
-      <button
-        type="button"
-        className="ctx-group-head"
-        aria-expanded={open}
-        aria-label={group.label}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="ctx-group-chev" aria-hidden="true">
-          <I.chevR size={12} style={{ transform: open ? "rotate(90deg)" : "none" }} />
-        </span>
-        <span className="ctx-group-name">{group.label}</span>
-        <span className="ctx-group-count">{group.items.length}</span>
-      </button>
+      <div className="ctx-group-head" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <button
+          type="button"
+          className="ctx-group-toggle"
+          aria-expanded={open}
+          aria-label={group.label}
+          onClick={() => setOpen((value) => !value)}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flex: 1,
+            minWidth: 0,
+            background: "none",
+            border: 0,
+            color: "inherit",
+            padding: 0,
+            cursor: "pointer",
+          }}
+        >
+          <span className="ctx-group-chev" aria-hidden="true">
+            <I.chevR size={12} style={{ transform: open ? "rotate(90deg)" : "none" }} />
+          </span>
+          <span className="ctx-group-name">{group.label}</span>
+          <span className="ctx-group-count">{group.items.length}</span>
+        </button>
+        {group.toggle ? (
+          <CapabilitySwitch
+            on={group.toggle.enabled}
+            label={group.label}
+            onToggle={group.toggle.onToggle}
+            disabled={group.toggle.disabled}
+            title={group.toggle.title}
+          />
+        ) : null}
+      </div>
       {open ? (
         <div className="ctx-group-body">
           {group.meta ? <div className="ctx-group-meta">{group.meta}</div> : null}
@@ -2006,21 +2134,45 @@ function mcpState(spec: McpSpecInfo): CapabilityItem["state"] {
   return spec.status === "failed" || spec.parseError ? "off" : "pending";
 }
 
-function CtxMcp({ specs, bridged }: { specs: McpSpecInfo[]; bridged: boolean }) {
-  // The config may list servers this session never enabled; show only the session's set.
-  const sessionSpecs = specs.filter((s) => !s.sessionDisabled);
-  const readyCount = sessionSpecs.filter((s) => s.status === "connected").length;
+function CtxMcp({
+  specs,
+  plugins,
+  bridged,
+  onToggle,
+}: {
+  specs: McpSpecInfo[];
+  plugins: PluginInfo[];
+  bridged: boolean;
+  onToggle?: CapabilityToggleFn;
+}) {
+  const enabledSpecs = specs.filter((spec) => !spec.sessionDisabled);
+  const readyCount = enabledSpecs.filter((spec) => spec.status === "connected").length;
+  const pluginActive = new Map(plugins.map((plugin) => [plugin.slug, plugin.active]));
   return (
     <CapabilityList
       title={t("contextPanel.mcpTitle")}
       summary={
-        bridged
-          ? t("contextPanel.mcpReadyAll", { count: sessionSpecs.length })
-          : t("contextPanel.mcpReadySome", { ready: readyCount, count: sessionSpecs.length })
+        bridged && enabledSpecs.length > 0
+          ? t("contextPanel.mcpReadyAll", { count: enabledSpecs.length })
+          : t("contextPanel.mcpReadySome", { ready: readyCount, count: enabledSpecs.length })
       }
       empty={t("contextPanel.mcpEmpty")}
-      items={sessionSpecs.map((spec) => {
+      items={specs.map((spec) => {
         const status = mcpStatusSuffix(spec);
+        const plugin = spec.plugin;
+        const enabled = plugin ? (pluginActive.get(plugin) ?? false) : !spec.sessionDisabled;
+        const toggle =
+          onToggle && spec.name
+            ? {
+                enabled,
+                disabled: !plugin && !spec.name,
+                title: plugin
+                  ? t("contextPanel.pluginControlled", { name: plugin })
+                  : undefined,
+                onToggle: () =>
+                  onToggle(plugin ? "plugin" : "mcp", plugin ?? spec.name ?? undefined, !enabled),
+              }
+            : undefined;
         return {
           key: spec.raw,
           icon: <I.wrench size={12} />,
@@ -2030,6 +2182,7 @@ function CtxMcp({ specs, bridged }: { specs: McpSpecInfo[]; bridged: boolean }) 
           owner: spec.plugin,
           state: mcpState(spec),
           stateTitle: status,
+          toggle,
         };
       })}
     />
@@ -2057,55 +2210,93 @@ function skillItem(
   };
 }
 
-/** The plugins this chat froze on at its session-start confirm. The Plugins tab and its tab
- *  badge both read the running set through here. */
+/** The plugins this chat currently has enabled. The Plugins tab and its tab badge both
+ *  read the running set through here. */
 function runningPlugins(plugins: PluginInfo[]): PluginInfo[] {
   return plugins.filter((plugin) => plugin.active);
 }
 
-/** Item total across the folds: the Skills tab summary and its tab badge share it, so the
- *  two never disagree. */
+/** Enabled item total across the folds: the Skills tab summary and its tab badge share it,
+ *  so the two never disagree. */
 function groupedSkillCount(groups: CapabilityGroup[]): number {
-  return groups.reduce((sum, group) => sum + group.items.length, 0);
+  return groups.reduce((sum, group) => sum + (group.enabledCount ?? group.items.length), 0);
 }
 
-/** The skills this chat runs, folded the way they arrived: standalone ones by the install that
- *  delivered them, then one card per running plugin's bundle. A skill or plugin switched off in
- *  this chat stays out, exactly as a session-disabled MCP server does; Settings owns the full
- *  inventory. */
-function skillGroups(skills: SkillInfo[], plugins: PluginInfo[]): CapabilityGroup[] {
-  const groups: CapabilityGroup[] = groupSkills(skills.filter((skill) => skill.active)).map(
-    (group) => ({
+/** The skills inventory, folded the way it arrived: standalone skills by the install that
+ *  delivered them, then one card per plugin bundle. Disabled entries stay in the list so
+ *  this chat can turn them on; plugin-owned skills follow their plugin's switch. */
+function skillGroups(
+  skills: SkillInfo[],
+  plugins: PluginInfo[],
+  onToggle?: CapabilityToggleFn,
+): CapabilityGroup[] {
+  const groups: CapabilityGroup[] = groupSkills(skills).map((group) => {
+    const ids = group.skills.map((skill) => skill.id);
+    const activeCount = group.skills.filter((skill) => skill.active).length;
+    const enabled = activeCount === ids.length;
+    const toggle =
+      onToggle && ids.length > 0
+        ? {
+            enabled,
+            onToggle: () => {
+              for (const id of ids) onToggle("skill", id, !enabled);
+            },
+          }
+        : undefined;
+    const single = group.skills.length === 1;
+    const label = single ? (group.skills[0] as SkillInfo).name : group.label;
+    return {
       key: group.key,
-      label: group.skills.length === 1 ? (group.skills[0] as SkillInfo).name : group.label,
+      label,
       meta: group.source
         ? t("settings.skillsGroupSource", { source: group.source })
         : t("settings.skillsGroupInferred"),
-      items: group.skills.map((skill) =>
-        skillItem(skill, { key: `skill:${skill.id}`, title: skill.path }),
-      ),
-    }),
-  );
-  for (const plugin of runningPlugins(plugins)) {
+      enabledCount: activeCount,
+      toggle: single ? undefined : toggle,
+      items: group.skills.map((skill) => {
+        const item = skillItem(skill, {
+          key: `skill:${skill.id}`,
+          title: skill.path,
+        });
+        if (single && toggle) item.toggle = toggle;
+        return item;
+      }),
+    };
+  });
+  for (const plugin of plugins) {
     if (plugin.skills.length === 0) continue;
+    const toggle =
+      onToggle && plugin.skills.length > 0
+        ? {
+            enabled: plugin.active,
+            title: t("contextPanel.pluginControlled", { name: plugin.slug }),
+            onToggle: () => onToggle("plugin", plugin.slug, !plugin.active),
+          }
+        : undefined;
+    const single = plugin.skills.length === 1;
+    const items = plugin.skills.map((skill) => {
+      const item = skillItem(skill, {
+        key: `plugin:${plugin.slug}:${skill.path}`,
+        title: `${plugin.slug}/${skill.path}`,
+        owner: plugin.slug,
+      });
+      if (single && toggle) item.toggle = toggle;
+      return item;
+    });
     groups.push({
       key: `plugin:${plugin.slug}`,
       label: plugin.displayName,
       meta: plugin.description || t("settings.pluginsNoDescription"),
-      items: plugin.skills.map((skill) =>
-        skillItem(skill, {
-          key: `plugin:${plugin.slug}:${skill.path}`,
-          title: `${plugin.slug}/${skill.path}`,
-          owner: plugin.slug,
-        }),
-      ),
+      enabledCount: plugin.active ? plugin.skills.length : 0,
+      toggle: single ? undefined : toggle,
+      items,
     });
   }
   return groups;
 }
 
-/** The Skills inventory: what this chat enabled, one fold per install or plugin, so a
- *  repository of twenty skills cannot bury the rest of the list. */
+/** The Skills inventory: one fold per install or plugin, including disabled entries so
+ *  this chat can enable them. */
 function CtxSkills({
   groups,
   onRequest,
@@ -2128,9 +2319,17 @@ function CtxSkills({
   );
 }
 
-/** The plugins this chat runs and what each ships. Plugins left off stay out of the list, the
- *  same rule the MCP tab applies to session-disabled servers. */
-function CtxPlugins({ plugins, onRequest }: { plugins: PluginInfo[]; onRequest?: () => void }) {
+/** The installed plugins and what each ships. Disabled plugins stay in the list with their
+ *  switch off so this chat can enable them. */
+function CtxPlugins({
+  plugins,
+  onToggle,
+  onRequest,
+}: {
+  plugins: PluginInfo[];
+  onToggle?: CapabilityToggleFn;
+  onRequest?: () => void;
+}) {
   useInventoryRequest(onRequest);
   const running = runningPlugins(plugins);
   return (
@@ -2138,7 +2337,7 @@ function CtxPlugins({ plugins, onRequest }: { plugins: PluginInfo[]; onRequest?:
       title={t("contextPanel.pluginsTab")}
       summary={t("contextPanel.enabledTotal", { count: running.length })}
       empty={t("contextPanel.pluginsEmpty")}
-      items={running.map((plugin) => ({
+      items={plugins.map((plugin) => ({
         key: plugin.slug,
         icon: <I.plug size={12} />,
         name: plugin.displayName,
@@ -2159,6 +2358,12 @@ function CtxPlugins({ plugins, onRequest }: { plugins: PluginInfo[]; onRequest?:
           plugin.description || t("settings.pluginsNoDescription")
         ),
         title: plugin.slug,
+        toggle: onToggle
+          ? {
+              enabled: plugin.active,
+              onToggle: () => onToggle("plugin", plugin.slug, !plugin.active),
+            }
+          : undefined,
       }))}
     />
   );

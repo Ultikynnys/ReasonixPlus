@@ -162,29 +162,24 @@ export interface SessionMeta {
    *  default taken at mint. Absent on older sessions: those follow the current
    *  default. Desktop "Duplicate session" copies the source session's value. */
   mcp?: SessionMcpState;
-  /** Set on a gated fresh chat whose MCP set was never confirmed (the process
-   *  died with the picker open); the boot sweep deletes it. Never set on legacy
-   *  sessions, so it distinguishes "pending" from "predates frozen-MCP". */
+  /** Legacy marker from the retired session-start gate: an old chat that died before
+   *  confirming. Reads as new-chat defaults once, then the marker is cleared. */
   mcpPending?: boolean;
-  /** Whether this session runs with `spawn_subagent`. Frozen at mint (a session
-   *  boundary is the only place it may change); absent = disabled. */
+  /** Whether this session currently runs with `spawn_subagent`; absent = disabled. */
   subagents?: boolean;
-  /** Plugin slugs this chat may use, frozen by its session-start confirm. Plugins
-   *  install globally but switch on per chat: a live flip would rewrite the cached
-   *  prompt prefix. Absent = the chat agreed to none. */
+  /** Plugin slugs this session has enabled. Absent on legacy sessions = none. */
   plugins?: string[];
-  /** Standalone skill ids this chat may use, frozen by the same confirm. Skills a plugin
-   *  ships are absent here: they arrive with the plugin's slug in `plugins`, so one
-   *  answer cannot grant half a plugin. Absent = the chat agreed to none. */
+  /** Standalone skill ids this session has enabled. Plugin skills arrive with their
+   *  plugin's slug in `plugins`. Absent on legacy sessions = none. */
   skills?: string[];
 }
 
-/** Session-owned MCP enablement. Absolute, not a delta — a server is disabled iff
- *  its name is listed. Frozen at mint from the Settings default. */ export interface SessionMcpState {
+/** Session-owned MCP enablement. Absolute, not a delta: a server is disabled iff
+ *  its name is listed. New chats start from the Settings default. */ export interface SessionMcpState {
   disabledServers?: string[];
 }
 
-/** Single reader for the frozen subagent capability. Legacy sessions have no key and
+/** Single reader for the session subagent capability. Legacy sessions have no key and
  *  read as disabled, so nothing can be granted by an absent field. */
 export function sessionSubagentsEnabled(meta: Pick<SessionMeta, "subagents"> | undefined): boolean {
   return meta?.subagents === true;
@@ -886,9 +881,8 @@ const sessionDirectoryIndex = new SessionDirectoryIndex<SessionMeta>(
   // (tests stubbing HOME/USERPROFILE) persist a foreign directory's records into
   // the real cache, forcing the next launch into a full cold scan.
   () => join(reasonixHome(), "cache", "session-directory-index.json"),
-  // The listing reads only these fields, plus `mcpPending` for the boot sweep. Persisting
-  // whole meta blobs made the cache 39 MB (33.7 MB of it meta), and reading and rewriting
-  // it dominated the cold path.
+  // The listing reads only these fields. Persisting whole meta blobs made the cache
+  // 39 MB (33.7 MB of it meta), and reading and rewriting it dominated the cold path.
   (meta) => ({
     workspace: meta.workspace,
     updatedAt: meta.updatedAt,
@@ -1189,48 +1183,6 @@ export function pruneStaleSessions(daysOld = 90): string[] {
     }
   }
   return deleted;
-}
-
-export interface PendingMcpPruneOptions {
-  maxCandidates?: number;
-  maxMs?: number;
-}
-
-/** Delete sessions minted for an unconfirmed fresh chat. The scan is bounded so a cold
- *  or polluted store cannot turn it into a startup-wide read. */
-export async function prunePendingMcpSessions(
-  options: PendingMcpPruneOptions = {},
-): Promise<string[]> {
-  const maxCandidates = options.maxCandidates ?? 64;
-  const maxMs = options.maxMs ?? 1_000;
-  const started = Date.now();
-  const deleted: string[] = [];
-  let scanned = 0;
-  for (const name of await pendingMcpCandidateNames(maxCandidates)) {
-    if (scanned >= maxCandidates || Date.now() - started > maxMs) break;
-    scanned += 1;
-    if (loadSessionMeta(name).mcpPending === true && deleteSession(name)) deleted.push(name);
-  }
-  return deleted;
-}
-
-/** Names that could still carry `mcpPending`: indexed records plus folders the cache
- *  has not seen, capped so a cold store stays cheap. */
-async function pendingMcpCandidateNames(limit: number): Promise<string[]> {
-  const dirs = listSessionDirs();
-  const indexed = await sessionDirectoryIndex.snapshot();
-  if (indexed === null) return dirs.slice(0, limit).map(({ name }) => name);
-  const candidates: string[] = [];
-  const known = new Set<string>();
-  for (const record of indexed) {
-    known.add(record.name);
-    if ((record.meta as SessionMeta).mcpPending === true) candidates.push(record.name);
-  }
-  for (const { name } of dirs) {
-    if (candidates.length >= limit) break;
-    if (!known.has(name)) candidates.push(name);
-  }
-  return candidates;
 }
 
 /** Removes the session folder (and every file in it). Also cleans up a

@@ -521,7 +521,7 @@ describe("remove_mcp_server", () => {
     expect(changes).toEqual(["mcp:removed", "mcp:installed"]);
   });
 
-  it("promises the new server to a new chat, never to this one", async () => {
+  it("leaves the new server off in this chat until the user enables it", async () => {
     const r = await call(s.reg, "add_mcp_server", {
       name: "later",
       transport: "stdio",
@@ -530,7 +530,7 @@ describe("remove_mcp_server", () => {
 
     expect(r.success).toBe(true);
     expect(r.enabled_in_this_chat).toBe(false);
-    expect(r.note).toMatch(/chats created after this one/);
+    expect(r.note).toMatch(/enable the new MCP server in the chat panel/);
   });
 
   it("is refused in Read only mode because it writes the config", async () => {

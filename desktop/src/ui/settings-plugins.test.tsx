@@ -211,9 +211,9 @@ describe("PagePlugins", () => {
     expect(screen.getAllByText(/on in this chat/)).toHaveLength(1);
   });
 
-  it("says that enablement is chosen per chat", () => {
+  it("says that existing chats change enablement in the Plugins tab", () => {
     renderPage([]);
-    expect(screen.getByText(/chosen when that chat starts/)).toBeTruthy();
+    expect(screen.getByText(/Plugins tab in the chat panel/)).toBeTruthy();
   });
 
   it("shows a manifest error instead of hiding the card", () => {

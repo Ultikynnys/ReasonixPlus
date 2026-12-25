@@ -700,8 +700,8 @@ export interface McpServerConfig {
 }
 
 /** One installed agent plugin. The manifest on disk stays authoritative for names, skills
- *  and MCP declarations; this records provenance only. Whether a chat may use it is
- *  frozen per session (SessionMeta.plugins), never stored here. */
+ *  and MCP declarations; this records provenance only. Whether a chat has it enabled is
+ *  stored per session (SessionMeta.plugins), never here. */
 export interface PluginRecord {
   /** Where it came from: git URL, `owner/repo`, or a local directory path. */
   source: string;
@@ -713,7 +713,7 @@ export interface PluginRecord {
 
 /** One installed standalone skill. The SKILL.md on disk stays authoritative for the name and
  *  description; this records which install brought it in, so a collection reads as one group.
- *  Whether a chat may use it is frozen per session (SessionMeta.skills), never stored here. */
+ *  Whether a chat has it enabled is stored per session (SessionMeta.skills), never here. */
 export interface SkillRecord {
   /** Where it came from: git URL, `owner/repo`, or a local directory path. */
   source: string;
@@ -879,17 +879,17 @@ export interface ReasonixConfig {
   /** Sign-ins for HTTP MCP servers, keyed by server name. Separate from `mcpServers` so
    *  the plugin store can rewrite an entry without taking the token with it. */
   mcpOAuth?: Record<string, McpOAuthCreds>;
-  /** Epoch-ms the bundled desktop-control MCP server was first seeded. Chats that froze
-   *  their MCP set before this stamp get the server forced off; later chats own it. */
+  /** Epoch-ms the bundled desktop-control MCP server was first seeded. Sessions whose
+   *  MCP set predates this stamp get the server forced off; later sessions own it. */
   desktopServerSeededAt?: number;
   /** Installed agent plugins, keyed by slug — one record per `~/.reasonix/plugins/<slug>`. */
   plugins?: Record<string, PluginRecord>;
   /** Installed standalone skills, keyed by store id — one record per `~/.reasonix/skills/<id>`.
-   *  Provenance only: Settings groups the skills one install brought in, and a chat's own
-   *  set is frozen in its session meta. */
+   *  Provenance only: Settings groups the skills one install brought in, and each chat's
+   *  enabled set lives in its session meta. */
   skills?: Record<string, SkillRecord>;
-  /** Slugs switched off by default in Settings > Plugins. A new chat's capability picker
-   *  starts them off; a chat that already froze its set is unaffected. */
+  /** Slugs switched off by default in Settings > Plugins. New chats start with them off;
+   *  existing chats change their own set from the Plugins tab. */
   pluginsDisabled?: string[];
   session?: string | null;
   setupCompleted?: boolean;

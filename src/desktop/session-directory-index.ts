@@ -84,7 +84,7 @@ interface PersistedSessionIndexRecord<M> {
 
 interface PersistedSessionIndex<M> {
   /** v1 = flat <name>.jsonl layout; v2 = <name>/messages.jsonl folders; v3 added the
-   *  `mcpPending` meta projection, so a v2 cache cannot answer the boot sweep. */
+   *  legacy `mcpPending` meta projection. */
   version: 3;
   directory: string;
   records: PersistedSessionIndexRecord<M>[];

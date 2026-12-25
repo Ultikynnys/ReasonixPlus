@@ -38,7 +38,7 @@ export function skillsRoot(homeDir?: string): string {
 
 /** One installed standalone skill: what it declares, plus where it lives. */
 export interface SkillState extends SkillDeclaration {
-  /** Directory name under the skills root — the id a session freezes. */
+  /** Directory name under the skills root — the id a session stores in its enabled list. */
   id: string;
   dir: string;
   /** Absolute path to its SKILL.md. */
@@ -103,7 +103,7 @@ export function listSkills(opts: SkillLookupOptions = {}): SkillState[] {
   return states;
 }
 
-/** Standalone skills a chat's frozen id list resolves to, in id order. Unknown ids drop
+/** Standalone skills a chat's enabled id list resolves to, in id order. Unknown ids drop
  *  out here, so uninstalling one costs the chat its index entry, not its prompt. */
 export function skillsById(ids: readonly string[], opts: SkillLookupOptions = {}): SkillState[] {
   return ids.length > 0 ? listSkills({ ...opts, only: ids }) : [];

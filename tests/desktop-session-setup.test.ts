@@ -3,259 +3,256 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type CapabilityAnswer,
-  capabilityAnswer,
-  capabilityPrefill,
-  sessionSetupMeta,
-  skillPrefill,
+  bindSessionSubagents,
+  defaultSessionCapabilities,
+  normalizeCapabilityState,
+  readSessionCapabilities,
+  toggleSessionCapability,
+  writeSessionCapabilities,
 } from "../src/cli/commands/desktop.js";
-import {
-  ensureSessionDir,
-  loadSessionMeta,
-  patchSessionMeta,
-  sessionDir,
-  sessionSubagentsEnabled,
-} from "../src/memory/session.js";
+import { writeConfig } from "../src/config.js";
+import { ensureSessionDir, loadSessionMeta, patchSessionMeta } from "../src/memory/session.js";
+import { installPlugin } from "../src/plugins/store.js";
+import { installSkills } from "../src/skills/store.js";
+import { copyTree, stubPluginHome, writePluginTree } from "./support/plugin-fixture.js";
+import { writeSkillDir } from "./support/skill-fixture.js";
 
-const configured = ["ghidra", "blender", "playwright"];
+let home: string;
+let root: string;
+let configPath: string;
+let fixture: string;
 
-/** A capability answer over `configured`, with everything else off by default. */
-function answer(overrides: Partial<CapabilityAnswer> = {}): CapabilityAnswer {
-  return {
-    configuredServers: configured,
-    servers: [],
-    plugins: [],
-    skills: [],
-    subagents: false,
-    ...overrides,
-  };
-}
-
-describe("capabilityPrefill", () => {
-  const specs = [
-    { name: "ghidra", disabled: true },
-    { name: "playwright", builtin: true },
-    { name: "blender" },
-  ];
-
-  it("offers the Settings default when the chat pins no capability set (New chat)", () => {
-    expect(capabilityPrefill(specs)).toEqual([
-      { name: "ghidra", enabled: false, builtin: false },
-      { name: "playwright", enabled: true, builtin: true },
-      { name: "blender", enabled: true, builtin: false },
-    ]);
-  });
-
-  it("replays the source session's frozen set instead of the Settings default (Duplicate)", () => {
-    // ghidra is off in Settings but on in the source chat; playwright is the reverse.
-    const rows = capabilityPrefill(specs, {
-      mcp: { disabledServers: ["playwright"] },
-      subagents: true,
-    });
-    expect(rows).toEqual([
-      { name: "ghidra", enabled: true, builtin: false },
-      { name: "playwright", enabled: false, builtin: true },
-      { name: "blender", enabled: true, builtin: false },
-    ]);
-  });
-
-  it("reads an empty frozen set as every server enabled, never as the default", () => {
-    const rows = capabilityPrefill(specs, { mcp: {}, subagents: false });
-    expect(rows.map((row) => row.enabled)).toEqual([true, true, true]);
-  });
-
-  it("round-trips: confirming the pre-fill freezes the set the pre-fill came from", () => {
-    const seed = { mcp: { disabledServers: ["blender"] }, subagents: true };
-    const rows = capabilityPrefill(specs, seed);
-    const frozen = sessionSetupMeta(
-      answer({
-        configuredServers: rows.map((row) => row.name),
-        servers: rows.filter((row) => row.enabled).map((row) => row.name),
-        subagents: seed.subagents,
-      }),
-    );
-    expect(frozen).toEqual({
-      mcp: { disabledServers: ["blender"] },
-      subagents: true,
-      plugins: [],
-      skills: [],
-    });
-  });
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "reasonix-session-cap-home-"));
+  root = mkdtempSync(join(tmpdir(), "reasonix-session-cap-work-"));
+  configPath = join(root, "config.json");
+  fixture = join(root, "fixture-plugin");
+  stubPluginHome(home, configPath);
 });
 
-describe("skillPrefill", () => {
-  const installed = [
-    { id: "churn-analysis", description: "Predicts churn." },
-    { id: "seo-audit", description: "" },
-  ];
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  rmSync(home, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
+});
 
-  it("offers every installed skill on for a new chat", () => {
-    expect(skillPrefill(installed)).toEqual([
-      { id: "churn-analysis", description: "Predicts churn.", enabled: true },
-      { id: "seo-audit", enabled: true },
-    ]);
-  });
-
-  it("carries the install source, so the picker can offer one switch per repository", () => {
-    const rows = skillPrefill([
-      { id: "llmquant-risk", description: "Risk.", source: "https://github.com/LLMQuant/skills" },
-    ]);
-    expect(rows).toEqual([
-      {
-        id: "llmquant-risk",
-        description: "Risk.",
-        source: "https://github.com/LLMQuant/skills",
-        enabled: true,
+describe("defaultSessionCapabilities", () => {
+  it("uses the Settings MCP default, all enabled plugins, all standalone skills, and subagents off", async () => {
+    writeConfig({
+      mcpServers: {
+        github: { command: "npx", args: ["github"], disabled: true },
+        slack: { command: "npx", args: ["slack"] },
       },
-    ]);
-  });
+    });
+    writePluginTree(fixture, { name: "notfair", version: "1.0.0" });
+    await installPlugin(fixture, {
+      homeDir: home,
+      configPath,
+      copy: copyTree(() => fixture),
+    });
+    const skillDir = join(root, "churn-analysis");
+    writeSkillDir(skillDir, { name: "churn-analysis", description: "Predicts churn." });
+    await installSkills(skillDir, { homeDir: home, configPath });
 
-  it("pins a duplicate to its source session's frozen set", () => {
-    const rows = skillPrefill(installed, { skills: ["seo-audit"], subagents: false });
-    expect(rows.map((row) => row.enabled)).toEqual([false, true]);
-  });
-
-  it("leaves every skill off when the source chat picked none", () => {
-    const rows = skillPrefill(installed, { skills: [], subagents: false });
-    expect(rows.map((row) => row.enabled)).toEqual([false, false]);
-  });
-});
-
-describe("capabilityAnswer", () => {
-  it("reads the four sections off a confirm message", () => {
-    expect(
-      capabilityAnswer(["api"], {
-        enabled: ["api"],
-        plugins: ["notfair"],
-        skills: ["churn-analysis"],
-        subagents: true,
-      }),
-    ).toEqual({
-      configuredServers: ["api"],
-      servers: ["api"],
+    expect(defaultSessionCapabilities(root)).toEqual({
+      mcp: { disabledServers: ["github"] },
       plugins: ["notfair"],
       skills: ["churn-analysis"],
-      subagents: true,
+      subagents: false,
     });
   });
 
-  it("treats a missing or malformed list as agreeing to none of that kind", () => {
-    const guarded = capabilityAnswer(["api"], {
-      enabled: "api",
-      plugins: [1, "notfair"],
-      skills: {},
+  it("keeps a plugin disabled in Settings off in a new chat", async () => {
+    writeConfig({ pluginsDisabled: ["notfair"] });
+    writePluginTree(fixture, { name: "notfair", version: "1.0.0" });
+    await installPlugin(fixture, {
+      homeDir: home,
+      configPath,
+      copy: copyTree(() => fixture),
     });
-    expect(guarded).toEqual({
-      configuredServers: ["api"],
-      servers: [],
-      plugins: ["notfair"],
-      skills: [],
+    expect(defaultSessionCapabilities(root).plugins).toEqual([]);
+  });
+});
+
+describe("normalizeCapabilityState", () => {
+  it("deduplicates and sorts names and coerces non-true subagents", () => {
+    expect(
+      normalizeCapabilityState({
+        mcp: { disabledServers: ["b", "a", "b"] },
+        plugins: ["z", "a", "z"],
+        skills: ["s2", "s1", "s2"],
+        subagents: "yes" as unknown as boolean,
+      }),
+    ).toEqual({
+      mcp: { disabledServers: ["a", "b"] },
+      plugins: ["a", "z"],
+      skills: ["s1", "s2"],
       subagents: false,
     });
   });
 });
 
-describe("sessionSetupMeta", () => {
-  it("records every configured server the user did not enable as disabled", () => {
-    expect(sessionSetupMeta(answer({ servers: ["playwright"], subagents: true }))).toEqual({
-      mcp: { disabledServers: ["blender", "ghidra"] },
-      subagents: true,
-      plugins: [],
-      skills: [],
+describe("toggleSessionCapability", () => {
+  const installed = {
+    servers: new Set(["github", "slack"]),
+    plugins: new Set(["notfair"]),
+    skills: new Set(["churn-analysis"]),
+    pluginServers: new Map([["relay", "notfair"]]),
+  };
+  const base = {
+    mcp: { disabledServers: ["github"] },
+    plugins: [] as string[],
+    skills: [] as string[],
+    subagents: false,
+  };
+
+  it("enables and disables a subagent flag", () => {
+    expect(toggleSessionCapability(base, "subagents", undefined, true, installed)).toEqual({
+      ok: true,
+      state: { ...base, subagents: true },
     });
   });
 
-  it("freezes no disable entry when the whole server list is confirmed", () => {
-    expect(sessionSetupMeta(answer({ servers: configured }))).toEqual({
-      mcp: {},
-      subagents: false,
-      plugins: [],
-      skills: [],
-    });
-  });
-
-  it("freezes nothing when no server is configured", () => {
-    expect(sessionSetupMeta(answer({ configuredServers: [] }))).toEqual({
-      mcp: {},
-      subagents: false,
-      plugins: [],
-      skills: [],
-    });
-  });
-
-  it("ignores an enabled name the workspace does not configure", () => {
-    expect(sessionSetupMeta(answer({ servers: ["nope"] })).mcp).toEqual({
-      disabledServers: ["blender", "ghidra", "playwright"],
-    });
-  });
-
-  it("de-duplicates and sorts the disabled list", () => {
-    expect(sessionSetupMeta(answer({ configuredServers: ["b", "a", "b"] })).mcp).toEqual({
-      disabledServers: ["a", "b"],
-    });
-  });
-
-  it("coerces anything but a literal true to a disabled subagent flag", () => {
-    const coerced = sessionSetupMeta(answer({ subagents: undefined as unknown as boolean }));
-    expect(coerced.subagents).toBe(false);
-  });
-
-  it("de-duplicates the plugin and skill lists it freezes", () => {
-    const frozen = sessionSetupMeta(
-      answer({ plugins: ["notfair", "notfair"], skills: ["a", "a", "b"] }),
+  it("adds a plugin or skill and removes it again", () => {
+    const pluginOn = toggleSessionCapability(base, "plugin", "notfair", true, installed);
+    expect(pluginOn.ok && pluginOn.state.plugins).toEqual(["notfair"]);
+    if (!pluginOn.ok) throw new Error("expected plugin enable");
+    const pluginOff = toggleSessionCapability(
+      pluginOn.state,
+      "plugin",
+      "notfair",
+      false,
+      installed,
     );
-    expect(frozen.plugins).toEqual(["notfair"]);
-    expect(frozen.skills).toEqual(["a", "b"]);
+    expect(pluginOff.ok && pluginOff.state.plugins).toEqual([]);
+
+    const skillOn = toggleSessionCapability(base, "skill", "churn-analysis", true, installed);
+    expect(skillOn.ok && skillOn.state.skills).toEqual(["churn-analysis"]);
+  });
+
+  it("removes a server from the disabled list when enabled, and adds it when disabled", () => {
+    const enabled = toggleSessionCapability(base, "mcp", "github", true, installed);
+    expect(enabled).toEqual({ ok: true, state: { ...base, mcp: {} } });
+    const disabled = toggleSessionCapability(base, "mcp", "slack", false, installed);
+    expect(disabled.ok && disabled.state.mcp).toEqual({ disabledServers: ["github", "slack"] });
+  });
+
+  it("refuses unknown names, missing ids, and plugin-owned servers", () => {
+    expect(toggleSessionCapability(base, "plugin", "missing", true, installed)).toMatchObject({
+      ok: false,
+    });
+    expect(toggleSessionCapability(base, "mcp", "relay", false, installed)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("notfair plugin"),
+    });
+    expect(toggleSessionCapability(base, "skill", "", true, installed)).toMatchObject({
+      ok: false,
+    });
+    expect(toggleSessionCapability(base, "agents" as never, "x", true, installed)).toMatchObject({
+      ok: false,
+    });
+    expect(
+      toggleSessionCapability(base, "subagents", undefined, "yes" as unknown as boolean, installed),
+    ).toEqual({ ok: true, state: { ...base, subagents: false } });
   });
 });
 
-describe("session-start freeze round trip", () => {
-  let home: string;
+describe("pending and bound session capability state", () => {
+  it("edits a new tab's pending defaults without creating a session", () => {
+    const tab: {
+      rootDir: string;
+      currentSession?: string;
+      pendingCapabilities?: ReturnType<typeof defaultSessionCapabilities>;
+      subagents?: boolean;
+    } = { rootDir: root, currentSession: undefined, pendingCapabilities: undefined };
+    const before = readSessionCapabilities(tab);
+    expect(before.subagents).toBe(false);
 
-  beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "reasonix-session-setup-"));
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("HOME", home);
+    writeSessionCapabilities(tab, { ...before, subagents: true, plugins: ["notfair"] });
+    expect(tab.pendingCapabilities).toMatchObject({ subagents: true, plugins: ["notfair"] });
+    expect(readSessionCapabilities(tab).subagents).toBe(true);
+    expect(tab.currentSession).toBeUndefined();
   });
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    rmSync(home, { recursive: true, force: true });
+  it("updates both the registry and the live prefix when subagents toggle", () => {
+    ensureSessionDir("agent-chat");
+    patchSessionMeta("agent-chat", { mcp: {}, plugins: [], skills: [], subagents: false });
+    let enabled = false;
+    const spec = {
+      type: "function",
+      function: { name: "spawn_subagent", description: "spawn", parameters: {} },
+    };
+    const prefix = {
+      addTool: vi.fn(() => true),
+      removeTool: vi.fn(() => true),
+      replaceSystem: vi.fn(() => true),
+    };
+    const syncSubagentTools = vi.fn((next: boolean) => {
+      enabled = next;
+    });
+    const tab = {
+      rootDir: root,
+      currentModel: "deepseek-v4-flash",
+      system: "",
+      currentSession: "agent-chat",
+      subagents: false,
+      toolset: {
+        tools: {
+          specOf: (name: string) => (name === "spawn_subagent" && enabled ? spec : undefined),
+        },
+        syncSubagentTools,
+      },
+      runtime: { loop: { prefix } },
+    } as unknown as Parameters<typeof bindSessionSubagents>[0];
+
+    bindSessionSubagents(tab, true);
+    expect(syncSubagentTools).toHaveBeenCalledWith(true);
+    expect(prefix.addTool).toHaveBeenCalledWith(spec);
+    expect(prefix.replaceSystem).toHaveBeenCalled();
+
+    prefix.addTool.mockClear();
+    bindSessionSubagents(tab, false);
+    expect(syncSubagentTools).toHaveBeenCalledWith(false);
+    expect(prefix.removeTool).toHaveBeenCalledWith("spawn_subagent");
+    expect(prefix.replaceSystem).toHaveBeenCalled();
+
+    // A stale cached flag must not hide a toolset that still holds the spawn tool.
+    syncSubagentTools.mockClear();
+    prefix.removeTool.mockClear();
+    prefix.replaceSystem.mockClear();
+    enabled = true;
+    bindSessionSubagents(tab, false);
+    expect(tab.subagents).toBe(false);
+    expect(syncSubagentTools).toHaveBeenCalledWith(false);
+    expect(prefix.removeTool).toHaveBeenCalledWith("spawn_subagent");
+    expect(prefix.replaceSystem).toHaveBeenCalled();
+
+    // When flag and registry already agree, the spawn closure is left alone.
+    syncSubagentTools.mockClear();
+    prefix.replaceSystem.mockClear();
+    bindSessionSubagents(tab, false);
+    expect(syncSubagentTools).not.toHaveBeenCalled();
+    expect(prefix.replaceSystem).not.toHaveBeenCalled();
   });
 
-  it("lands every capability in the session meta so a resume reads them back", () => {
-    // The store resolves its directory per call, so the stub must be in force before
-    // the first write. Assert it: a stray real-home write is the failure to avoid.
-    expect(sessionDir("gated-chat").startsWith(home)).toBe(true);
-    ensureSessionDir("gated-chat");
-    patchSessionMeta(
-      "gated-chat",
-      sessionSetupMeta(
-        answer({
-          servers: ["ghidra"],
-          plugins: ["notfair"],
-          skills: ["churn-analysis"],
-          subagents: true,
-        }),
-      ),
-    );
+  it("persists bound capabilities and clears a legacy pending marker on read", () => {
+    ensureSessionDir("legacy-pending");
+    patchSessionMeta("legacy-pending", { mcpPending: true });
 
-    const meta = loadSessionMeta("gated-chat");
-    expect(meta.mcp).toEqual({ disabledServers: ["blender", "playwright"] });
-    expect(meta.plugins).toEqual(["notfair"]);
-    expect(meta.skills).toEqual(["churn-analysis"]);
-    expect(sessionSubagentsEnabled(meta)).toBe(true);
-  });
-
-  it("reads a confirm that left subagents off as disabled, never as inherited", () => {
-    ensureSessionDir("plain-chat");
-    patchSessionMeta("plain-chat", sessionSetupMeta(answer({ servers: configured })));
-
-    const meta = loadSessionMeta("plain-chat");
-    expect(sessionSubagentsEnabled(meta)).toBe(false);
+    const tab = { rootDir: root, currentSession: "legacy-pending" };
+    const defaults = readSessionCapabilities(tab);
+    expect(defaults.subagents).toBe(false);
+    const meta = loadSessionMeta("legacy-pending");
+    expect(meta.mcpPending).toBeUndefined();
     expect(meta.mcp).toEqual({});
-    // A chat that answered the picker with nothing is an answer, not a legacy meta.
     expect(meta.plugins).toEqual([]);
     expect(meta.skills).toEqual([]);
+
+    writeSessionCapabilities(tab, { ...defaults, subagents: true, skills: ["churn-analysis"] });
+    expect(loadSessionMeta("legacy-pending")).toMatchObject({
+      subagents: true,
+      skills: ["churn-analysis"],
+    });
   });
 });

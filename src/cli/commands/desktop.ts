@@ -31,7 +31,6 @@ import type {
   BtwResultEvent,
   BunInstall,
   BunInstallEvent,
-  CapabilityChoice,
   ChangelogEvent,
   CheckpointRequiredEvent,
   ChoiceRequiredEvent,
@@ -55,7 +54,6 @@ import type {
   McpExtensionCheckEvent,
   McpExtensionStatus,
   McpExtensionStatusEvent,
-  McpSetupServer,
   McpSpecInfo,
   McpSpecStatus,
   McpSpecsEvent,
@@ -82,12 +80,12 @@ import type {
   PlaywrightBrowserInstallEvent,
   PluginInfo,
   PluginServerInfo,
-  PluginSetupEntry,
   PluginSkillInfo,
   PluginsEvent,
   RetryResultEvent,
   RevisionRequiredEvent,
   SessionBoundEvent,
+  SessionCapabilityKind,
   SessionEmptyEvent,
   SessionHistoryEvent,
   SessionLoadedEvent,
@@ -96,7 +94,6 @@ import type {
   SessionsEvent,
   SettingsEvent,
   SkillInfo,
-  SkillSetupEntry,
   SkillsEvent,
   StepCompletedEvent,
   SyntheticCreditWindow,
@@ -455,7 +452,6 @@ import {
   patchSessionMeta,
   patchSessionMetaQuietly,
   patchSessionWorkspaceIfMissing,
-  prunePendingMcpSessions,
   resolveSessionModelPrefs,
   sessionExists,
   sessionIsEmpty,
@@ -703,7 +699,6 @@ export type EmittableEvent =
   | McpSpecsEvent
   | PluginsEvent
   | SkillsEvent
-  | import("@reasonix/core-utils").McpSetupEvent
   | McpExtensionStatusEvent
   | McpExtensionCheckEvent
   | MailAuthEvent
@@ -1054,15 +1049,13 @@ export function skeletonSessionFor(
 
 /** Whether a restored channel waits for its first activation before building a toolset.
  *  Building every channel eagerly cost 96 toolsets (~11 s) at boot, so only the focused
- *  one, the last-active one, and one holding an MCP picker build now. */
+ *  one and the last-active one build now. */
 export function shouldDeferRestoredBuild(restore: {
   restored: boolean;
   focused: boolean;
   active?: boolean;
-  mcpSetupPending?: boolean;
 }): boolean {
   if (!restore.restored || restore.focused) return false;
-  if (restore.mcpSetupPending === true) return false;
   return restore.active !== true;
 }
 
@@ -2138,10 +2131,6 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
         .map((spec) => spec.function.name)
         .filter((name) => toolsetTools.get(name)?.readOnly === true)
     : [];
-  const capabilitySeed = chatCapabilitySeed(tab);
-  // What a clone of this chat starts from: the Duplicate popover offers these rows, so
-  // the copy can run with a different set instead of guessing the source's.
-  const seedRows = capabilityRows(tab.rootDir, capabilitySeed);
   emit(
     {
       type: "$settings",
@@ -2154,14 +2143,9 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
       soundPackId: loadSoundPackId(),
       contextTokens: planContextSetting(tab.currentModel, tab.ctxMaxOverride),
       contextTokensBounds: contextWindowBounds(tab.currentModel),
-      // The session's frozen capability: it is what the composer's subagent model
+      // The session's own capability: it is what the composer's subagent model
       // picker hides behind.
       subagents: tab.subagents,
-      // What a clone of this chat starts from: the Duplicate popover offers these rows,
-      // so the copy can run with a different set instead of guessing the source's.
-      capabilityPrefill: seedRows.servers,
-      pluginPrefill: seedRows.plugins,
-      skillPrefill: seedRows.skills,
       elevationEnabled: loadElevationEnabled() && hostElevated,
       hostElevated,
       repetitionGuardEnabled:
@@ -3889,8 +3873,9 @@ function loadSessionIntoTab(
   // models run here, so the failover list starts every one of them again.
   resetFailoverExclusions(tab);
   // Rebind model + effort to the conversation's stored pair before the
-  // runtime rebuild, so the loop is constructed with the right model.
+  // runtime rebuild, so the loop is constructed with the right model and prompt.
   restoreSessionModelPrefs(tab, meta);
+  refreshTabSystemPrompt(tab);
   tab.runtime = tab.toolset && tabCurrentModelUsable(tab) ? buildRuntimeFor(tab) : null;
   const loadedMessages = mergeNoticesIntoLoaded(
     buildLoadedMessages(records),
@@ -4020,57 +4005,22 @@ function sessionMcpFromConfig(rootDir: string): SessionMcpState {
   );
 }
 
-/** The answer a chat's session-start confirm collects — the only shape that may freeze a
- *  chat's capabilities. Plugin skills and plugin MCP servers are absent by design: they
- *  arrive with `plugins`, so enabling a plugin is a single decision. */
-export interface CapabilityAnswer extends CapabilityChoice {
-  /** Every configured server name, so the frozen set is absolute rather than a delta. */
-  configuredServers: readonly string[];
-}
-
-/** The capability set a session-start confirm freezes. One writer, so a chat's
- *  capabilities cannot disagree with each other. */
-export function sessionSetupMeta(
-  answer: CapabilityAnswer,
-): Pick<SessionMeta, "mcp" | "subagents" | "plugins" | "skills"> {
-  const enabled = new Set(answer.servers);
-  return {
-    mcp: makeSessionMcpState(answer.configuredServers.filter((name) => !enabled.has(name))),
-    subagents: answer.subagents === true,
-    plugins: [...new Set(answer.plugins)],
-    skills: [...new Set(answer.skills)],
-  };
-}
-
-/** The capability answer a request carries. Each list is guarded: a frontend that omits
- *  one (an older build, a caller that never showed the section) agreed to none of it,
- *  which is the safe direction — nothing is granted by an absent field. */
-export function capabilityAnswer(
-  configuredServers: readonly string[],
-  msg: { enabled?: unknown; plugins?: unknown; skills?: unknown; subagents?: unknown },
-): CapabilityAnswer {
-  const list = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-  return {
-    configuredServers,
-    servers: list(msg.enabled),
-    plugins: list(msg.plugins),
-    skills: list(msg.skills),
-    subagents: msg.subagents === true,
-  };
-}
-
-/** The capability pre-fill an unconfirmed chat offers in its setup picker. An absent
- *  `mcp` means the Settings default (a New chat); Duplicate pins its source session's
- *  frozen set, so a clone starts faithful and the toggles are there to diverge from it. */
-export interface ChatCapabilitySeed {
-  mcp?: SessionMcpState;
-  /** Plugin slugs; absent means "whatever Settings enabled", the New-chat default. */
-  plugins?: string[];
-  /** Standalone skill ids; absent means "every installed skill", the New-chat default. */
-  skills?: string[];
+/** The session-owned capability set: the MCP server enablement, the plugin and
+ *  standalone-skill allow lists, and whether the spawn tool is available. */
+export interface SessionCapabilityState {
+  mcp: SessionMcpState;
+  plugins: string[];
+  skills: string[];
   subagents: boolean;
 }
+
+/** A tab-shaped view of the session capability owner. Unbound tabs hold their pending
+ *  defaults here until the first send mints a session. */
+type CapabilityTab = {
+  rootDir?: string;
+  currentSession?: string;
+  pendingCapabilities?: SessionCapabilityState;
+};
 
 /** The transcript a fresh chat owes its creator. Duplicate hands it the trimmed context:
  *  written as the chat's opening user message, or, when `autoRun` is set, run as its
@@ -4080,43 +4030,7 @@ export interface ChatSeedTurn {
   autoRun: boolean;
 }
 
-/** The picker's server rows for a capability seed: one row per configured server, from
- *  the seed's absolute MCP state or, when the seed pins nothing, the Settings default.
- *  ONE projection, so what New chat and Duplicate offer is what their confirm freezes. */
-export function capabilityPrefill(
-  configured: readonly {
-    name: string;
-    disabled?: boolean;
-    builtin?: boolean;
-    displayName?: string;
-  }[],
-  seed?: ChatCapabilitySeed,
-): McpSetupServer[] {
-  const disabled = new Set(seed?.mcp?.disabledServers ?? []);
-  return configured.map((spec) => ({
-    name: spec.name,
-    ...(spec.displayName ? { displayName: spec.displayName } : {}),
-    enabled: seed?.mcp === undefined ? spec.disabled !== true : !disabled.has(spec.name),
-    builtin: spec.builtin === true,
-  }));
-}
-
-/** The picker's plugin rows for a capability seed: every installed plugin, on unless
- *  Settings switched it off, and following the seed when it pins a session's frozen set.
- *  Same one-projection rule as the server rows. */
-export function pluginPrefill(
-  installed: readonly { slug: string; displayName: string; disabled?: boolean }[],
-  seed?: ChatCapabilitySeed,
-): PluginSetupEntry[] {
-  const chosen = seed?.plugins ? new Set(seed.plugins) : undefined;
-  return installed.map((plugin) => ({
-    name: plugin.slug,
-    displayName: plugin.displayName,
-    enabled: chosen ? chosen.has(plugin.slug) : plugin.disabled !== true,
-  }));
-}
-
-/** Every installed plugin in picker shape, sorted by slug. */
+/** Every installed plugin in default shape, sorted by slug. */
 function configuredPlugins(): { slug: string; displayName: string; disabled: boolean }[] {
   return listPlugins().map((state) => ({
     slug: state.slug,
@@ -4125,23 +4039,7 @@ function configuredPlugins(): { slug: string; displayName: string; disabled: boo
   }));
 }
 
-/** The picker's standalone-skill rows for a capability seed: every installed skill, on
- *  unless the seed pins a session's frozen set. Plugin skills get no rows of their own:
- *  the plugin's row already carries them. */
-export function skillPrefill(
-  installed: readonly { id: string; description: string; source?: string }[],
-  seed?: ChatCapabilitySeed,
-): SkillSetupEntry[] {
-  const chosen = seed?.skills ? new Set(seed.skills) : undefined;
-  return installed.map((skill) => ({
-    id: skill.id,
-    ...(skill.description ? { description: skill.description } : {}),
-    ...(skill.source ? { source: skill.source } : {}),
-    enabled: chosen ? chosen.has(skill.id) : true,
-  }));
-}
-
-/** Every installed standalone skill in picker shape, sorted by id. */
+/** Every installed standalone skill in default shape, sorted by id. */
 function configuredSkills(): { id: string; description: string; source?: string }[] {
   return listSkills().map((skill) => ({
     id: skill.id,
@@ -4150,113 +4048,181 @@ function configuredSkills(): { id: string; description: string; source?: string 
   }));
 }
 
-/** Every configured server name — the list a capability confirm freezes enablement
- *  against, so New chat's picker and the Duplicate popover answer the same question. */
+/** Every configured standalone/managed server name. Plugin-owned servers follow their
+ *  plugin and are never standalone session toggles. */
 function configuredServerNames(rootDir: string): string[] {
   return namedMcpSpecs(rootDir).map((spec) => spec.name);
 }
 
-/** Every capability row a seed asks about: servers, plugins and standalone skills. One
- *  projection for all three, so the session-start gate and the Duplicate prefill cannot
- *  disagree about what a chat may switch. */
-export function capabilityRows(
-  rootDir: string,
-  seed?: ChatCapabilitySeed,
-): { servers: McpSetupServer[]; plugins: PluginSetupEntry[]; skills: SkillSetupEntry[] } {
+/** The defaults a new chat starts from: the Settings MCP default, every plugin not
+ *  disabled in Settings, every standalone skill, and subagents off. */
+export function defaultSessionCapabilities(rootDir: string): SessionCapabilityState {
   return {
-    servers: capabilityPrefill(configuredMcpSpecs(rootDir), seed),
-    plugins: pluginPrefill(configuredPlugins(), seed),
-    skills: skillPrefill(configuredSkills(), seed),
+    mcp: sessionMcpFromConfig(rootDir),
+    plugins: configuredPlugins()
+      .filter((plugin) => !plugin.disabled)
+      .map((plugin) => plugin.slug)
+      .sort(),
+    skills: configuredSkills()
+      .map((skill) => skill.id)
+      .sort(),
+    subagents: false,
   };
 }
 
-/** The configured servers in the shape `capabilityPrefill` consumes: the Settings
- *  default enablement plus whether the server is a managed built-in. */
-function configuredMcpSpecs(
-  rootDir: string,
-): { name: string; disabled: boolean; builtin: boolean; displayName?: string }[] {
-  return namedMcpSpecs(rootDir).map((spec) => {
-    const displayName = desktopServerDisplayName(spec);
-    return {
-      name: spec.name,
-      disabled: spec.disabled === true,
-      builtin: isManagedMcpSpec(spec),
-      ...(displayName ? { displayName } : {}),
-    };
+/** One canonical sorted name list from a stored or submitted capability list. */
+function normalizeCapabilityNames(input: unknown): string[] {
+  return [...(normalizeSessionNameList(input) ?? [])].sort();
+}
+
+/** Normalize a stored or submitted capability set into one canonical shape. */
+export function normalizeCapabilityState(
+  input: Partial<SessionCapabilityState> | undefined,
+): SessionCapabilityState {
+  return {
+    mcp: makeSessionMcpState(normalizeSessionMcpState(input?.mcp)?.disabledServers ?? []),
+    plugins: normalizeCapabilityNames(input?.plugins),
+    skills: normalizeCapabilityNames(input?.skills),
+    subagents: input?.subagents === true,
+  };
+}
+
+function capabilityMeta(
+  state: SessionCapabilityState,
+): Pick<SessionMeta, "mcp" | "plugins" | "skills" | "subagents"> {
+  const normalized = normalizeCapabilityState(state);
+  return {
+    mcp: normalized.mcp,
+    plugins: normalized.plugins,
+    skills: normalized.skills,
+    subagents: normalized.subagents,
+  };
+}
+
+/** Migrate a legacy pending session to the new-chat defaults once and drop its marker. */
+function migratePendingCapabilities(rootDir: string, name: string): SessionCapabilityState {
+  const defaults = normalizeCapabilityState(defaultSessionCapabilities(rootDir));
+  patchSessionMeta(name, { ...capabilityMeta(defaults), mcpPending: undefined });
+  return defaults;
+}
+
+/** Read one bound session's effective capability set. Legacy sessions inherit the
+ *  Settings MCP default and no plugins/skills; an old pending gate migrates once to the
+ *  new-chat defaults and drops its marker. */
+function readBoundCapabilities(rootDir: string, name: string): SessionCapabilityState {
+  const meta = loadSessionMeta(name);
+  if (meta.mcpPending === true) return migratePendingCapabilities(rootDir, name);
+  const mcp =
+    meta.mcp === undefined
+      ? sessionMcpFromConfig(rootDir)
+      : (normalizeSessionMcpState(meta.mcp) ?? {});
+  if (meta.mcp !== undefined) keepDesktopServerOff(name, mcp, meta.createdAt);
+  return normalizeCapabilityState({
+    mcp,
+    plugins: normalizeSessionNameList(meta.plugins) ?? [],
+    skills: normalizeSessionNameList(meta.skills) ?? [],
+    subagents: sessionSubagentsEnabled(meta),
   });
 }
 
-/** The capability state a clone of this chat starts from: the chat's own frozen set, or
- *  the Settings default when it has answered nothing yet. A pre-seed chat gets the
- *  desktop server forced off here too, or its clone would pre-fill it as enabled. */
-export function chatCapabilitySeed(
-  tab: Pick<Tab, "rootDir" | "currentSession" | "subagents">,
-): ChatCapabilitySeed {
-  const freeze = correctedSessionFreeze(tab.currentSession);
-  return {
-    mcp: freeze.mcp ?? sessionMcpFromConfig(tab.rootDir),
-    plugins: freeze.plugins,
-    skills: freeze.skills,
-    subagents: tab.subagents,
-  };
+/** Read the capability set a tab controls: the bound session's meta, or the pending
+ *  defaults an unbound tab carries until it mints. */
+export function readSessionCapabilities(tab: CapabilityTab): SessionCapabilityState {
+  const rootDir = tab.rootDir ?? "";
+  if (tab.currentSession) return readBoundCapabilities(rootDir, tab.currentSession);
+  return normalizeCapabilityState(tab.pendingCapabilities ?? defaultSessionCapabilities(rootDir));
 }
 
-/** Everything a chat froze at its session-start confirm, read once. `mcp: undefined`
- *  marks a chat that predates the field, which mirrors the Settings default. */
-interface SessionFreeze {
-  mcp: SessionMcpState | undefined;
-  plugins: string[];
-  skills: string[];
-  /** Creation stamp from the same meta read, so callers need no second load. */
-  createdAt?: number;
-}
-
-function sessionFreeze(name: string | undefined): SessionFreeze {
-  if (!name) return { mcp: undefined, plugins: [], skills: [] };
-  const meta = loadSessionMeta(name);
-  return {
-    mcp: meta.mcp === undefined ? undefined : (normalizeSessionMcpState(meta.mcp) ?? {}),
-    plugins: normalizeSessionNameList(meta.plugins) ?? [],
-    skills: normalizeSessionNameList(meta.skills) ?? [],
-    createdAt: meta.createdAt,
-  };
-}
-
-/** The chat's frozen set with any app-managed server that postdates it forced off. One
- *  reader for both the runtime overlay and the Duplicate pre-fill, so they cannot disagree. */
-function correctedSessionFreeze(name: string | undefined): SessionFreeze {
-  const freeze = sessionFreeze(name);
-  if (name && freeze.mcp !== undefined) {
-    keepDesktopServerOff(name, freeze.mcp, freeze.createdAt);
+/** Persist a capability set on the bound session or on the unbound tab's pending state. */
+export function writeSessionCapabilities(
+  tab: CapabilityTab,
+  state: SessionCapabilityState,
+): SessionCapabilityState {
+  const next = normalizeCapabilityState(state);
+  if (tab.currentSession) {
+    patchSessionMeta(tab.currentSession, { ...capabilityMeta(next), mcpPending: undefined });
+  } else {
+    tab.pendingCapabilities = next;
   }
-  return freeze;
+  return next;
 }
 
-/** Plugin slugs this chat may use — frozen by its session-start confirm. A chat with no
- *  field never answered the picker (or predates plugins), so it gets none: nothing is
- *  granted by an absent field. */
-function sessionPlugins(name: string | undefined): string[] {
-  return sessionFreeze(name).plugins;
+/** The result of flipping one session capability. Unknown or plugin-owned names are
+ *  refused rather than silently written into the allow list. */
+export type CapabilityToggleResult =
+  | { ok: true; state: SessionCapabilityState }
+  | { ok: false; error: string };
+
+/** Flip one capability in a state, validating against what is installed right now. */
+function flippedNameList(current: readonly string[], name: string, enabled: boolean): string[] {
+  const next = new Set(current);
+  if (enabled) next.add(name);
+  else next.delete(name);
+  return [...next].sort();
 }
 
-/** Standalone skill ids this chat may use — frozen by the same confirm that froze its
- *  plugins. Plugin skills are never listed: enabling the plugin is what brings them. */
-function sessionSkills(name: string | undefined): string[] {
-  return sessionFreeze(name).skills;
+export function toggleSessionCapability(
+  state: SessionCapabilityState,
+  kind: SessionCapabilityKind,
+  id: string | undefined,
+  enabled: boolean,
+  installed: {
+    servers: ReadonlySet<string>;
+    plugins: ReadonlySet<string>;
+    skills: ReadonlySet<string>;
+    pluginServers?: ReadonlyMap<string, string>;
+  },
+): CapabilityToggleResult {
+  const current = normalizeCapabilityState(state);
+  const on = enabled === true;
+  if (kind === "subagents") {
+    return { ok: true, state: { ...current, subagents: on } };
+  }
+  if (kind !== "mcp" && kind !== "plugin" && kind !== "skill") {
+    return { ok: false, error: `session_capability_toggle: unknown kind "${String(kind)}"` };
+  }
+  const name = typeof id === "string" ? id.trim() : "";
+  if (!name) return { ok: false, error: `session_capability_toggle: ${kind} needs an id` };
+  if (kind === "mcp") {
+    const owner = installed.pluginServers?.get(name);
+    if (owner) {
+      return {
+        ok: false,
+        error: `session_capability_toggle: "${name}" is bundled with the ${owner} plugin`,
+      };
+    }
+    if (!installed.servers.has(name)) {
+      return { ok: false, error: `session_capability_toggle: unknown server "${name}"` };
+    }
+    const disabled = new Set(current.mcp.disabledServers ?? []);
+    if (on) disabled.delete(name);
+    else disabled.add(name);
+    return { ok: true, state: { ...current, mcp: makeSessionMcpState(disabled) } };
+  }
+  if (kind === "plugin") {
+    if (!installed.plugins.has(name)) {
+      return { ok: false, error: `session_capability_toggle: unknown plugin "${name}"` };
+    }
+    return { ok: true, state: { ...current, plugins: flippedNameList(current.plugins, name, on) } };
+  }
+  if (!installed.skills.has(name)) {
+    return { ok: false, error: `session_capability_toggle: unknown skill "${name}"` };
+  }
+  return { ok: true, state: { ...current, skills: flippedNameList(current.skills, name, on) } };
 }
 
-/** The skill index this chat's prompt advertises: the standalone skills it froze, then the
- *  ones its frozen plugins ship. Plugin manifests are read only for plugins this chat
- *  enabled, so an unrelated plugin can never reach its prompt. */
-function sessionSkillIndex(name: string | undefined): SkillIndexEntry[] {
-  const freeze = sessionFreeze(name);
+/** The skill index this chat's prompt advertises: the standalone skills it enabled, then
+ *  the ones its enabled plugins ship. Plugin manifests are read only for enabled plugins,
+ *  so an unrelated plugin can never reach its prompt. */
+function sessionSkillIndex(tab: CapabilityTab): SkillIndexEntry[] {
+  const state = readSessionCapabilities(tab);
   const root = skillsRoot();
-  const standalone = skillsById(freeze.skills).map((skill) => ({
+  const standalone = skillsById(state.skills).map((skill) => ({
     name: skill.name,
     description: skill.description,
     skillsRoot: root,
   }));
-  const owned = freeze.plugins.length > 0 ? pluginSkills({ only: freeze.plugins }) : [];
+  const owned = state.plugins.length > 0 ? pluginSkills({ only: state.plugins }) : [];
   return [
     ...standalone,
     ...owned.map((skill) => ({
@@ -4270,8 +4236,8 @@ function sessionSkillIndex(name: string | undefined): SkillIndexEntry[] {
 
 /** Every installed plugin in prompt shape: what it is, what it vendors, and whether this
  *  chat enabled it. Roots are passed as found; the prompt section compacts and dedupes. */
-function pluginPromptEntries(name: string | undefined): PluginPromptEntry[] {
-  const chosen = new Set(sessionPlugins(name));
+function pluginPromptEntries(tab: CapabilityTab): PluginPromptEntry[] {
+  const chosen = new Set(readSessionCapabilities(tab).plugins);
   return listPlugins().map((state) => ({
     name: state.slug,
     displayName: pluginDisplayName(state.manifest),
@@ -4282,27 +4248,26 @@ function pluginPromptEntries(name: string | undefined): PluginPromptEntry[] {
   }));
 }
 
-/** Servers this chat may not bridge because their plugin was not frozen at its
- *  session-start confirm. */
+/** Servers this chat may not bridge because their plugin is not enabled. */
 function pluginServerExclusions(slugs: readonly string[]): string[] {
   const chosen = new Set(slugs);
   return [...pluginServerOwners()].filter(([, owner]) => !chosen.has(owner)).map(([name]) => name);
 }
 
-/** A chat that froze its MCP set before the desktop server existed reads "not listed" as
+/** A chat whose stored MCP set predates the desktop server reads "not listed" as
  *  enabled. Append it once, without refreshing the session's activity stamp. */
 function keepDesktopServerOff(
   session: string,
-  frozen: SessionMcpState,
+  state: SessionMcpState,
   createdAt: number | undefined,
 ): void {
-  const disabled = frozen.disabledServers ?? [];
+  const disabled = state.disabledServers ?? [];
   if (disabled.includes(DESKTOP_SERVER_NAME)) return;
   const seededAt = readConfig().desktopServerSeededAt;
   if (seededAt === undefined) return;
   if ((createdAt ?? 0) > seededAt) return;
   const next = { disabledServers: [...disabled, DESKTOP_SERVER_NAME].sort() };
-  frozen.disabledServers = next.disabledServers;
+  state.disabledServers = next.disabledServers;
   try {
     patchSessionMetaQuietly(session, { mcp: next });
   } catch (err) {
@@ -4310,27 +4275,27 @@ function keepDesktopServerOff(
   }
 }
 
-/** Session overlay for the MCP runtime: the chat's frozen server set plus every server
- *  owned by a plugin it did not enable. `undefined` (legacy session, no plugins) =
- *  mirror the Settings default. */
-export function sessionMcpOverrides(
-  tab: Pick<Tab, "rootDir" | "currentSession">,
-): McpSpecOverrides | undefined {
-  const freeze = correctedSessionFreeze(tab.currentSession);
-  const excluded = pluginServerExclusions(freeze.plugins);
-  if (freeze.mcp === undefined && excluded.length === 0) return undefined;
-  const base =
-    freeze.mcp === undefined
-      ? (sessionMcpFromConfig(tab.rootDir).disabledServers ?? [])
-      : (freeze.mcp.disabledServers ?? []);
-  return { disabledServers: new Set([...base, ...excluded]) };
+/** Session overlay for the MCP runtime: the chat's server disable list plus every server
+ *  owned by a plugin it did not enable. Legacy chats with neither still mirror Settings. */
+export function sessionMcpOverrides(tab: CapabilityTab): McpSpecOverrides | undefined {
+  const state = readSessionCapabilities(tab);
+  const excluded = pluginServerExclusions(state.plugins);
+  let explicit = tab.currentSession === undefined || tab.currentSession === "";
+  if (!explicit && tab.currentSession) {
+    try {
+      explicit = loadSessionMeta(tab.currentSession).mcp !== undefined;
+    } catch {
+      explicit = false;
+    }
+  }
+  if (!explicit && excluded.length === 0) return undefined;
+  return { disabledServers: new Set([...(state.mcp.disabledServers ?? []), ...excluded]) };
 }
 
-/** The servers this chat may not use, or `undefined` when it mirrors the default. */
-function sessionDisabledServers(
-  tab: Pick<Tab, "rootDir" | "currentSession">,
-): ReadonlySet<string> | undefined {
-  return sessionMcpOverrides(tab)?.disabledServers;
+/** The servers this chat may not use, including those withheld by an off plugin. */
+function sessionDisabledServers(tab: CapabilityTab): ReadonlySet<string> {
+  const state = readSessionCapabilities(tab);
+  return new Set([...(state.mcp.disabledServers ?? []), ...pluginServerExclusions(state.plugins)]);
 }
 
 /** What is installed on this machine right now, in the three dimensions a chat freezes. */
@@ -4348,7 +4313,7 @@ function installedCapabilities(rootDir: string): InstalledCapabilities {
   };
 }
 
-/** The frozen list without its orphans, or `undefined` when every name still resolves. */
+/** The stored list without its orphans, or `undefined` when every name still resolves. */
 function withoutOrphans(
   frozen: readonly string[] | undefined,
   installed: Set<string>,
@@ -4358,7 +4323,7 @@ function withoutOrphans(
   return kept.length === frozen.length ? undefined : kept;
 }
 
-/** The meta patch that drops frozen capabilities which are no longer installed, or
+/** The meta patch that drops stored capabilities which are no longer installed, or
  *  `undefined` when nothing is orphaned. A stale allow-list entry is not inert: a plugin
  *  or skill reinstalled under that name would be silently re-granted to the chat. */
 export function orphanedCapabilityPatch(
@@ -4370,7 +4335,7 @@ export function orphanedCapabilityPatch(
   if (plugins) patch.plugins = plugins;
   const skills = withoutOrphans(meta.skills, installed.skills);
   if (skills) patch.skills = skills;
-  const disabled = meta.mcp?.disabledServers;
+  const disabled = normalizeSessionMcpState(meta.mcp)?.disabledServers;
   const liveServers = disabled?.filter((name) => installed.servers.has(name));
   if (liveServers && liveServers.length !== disabled?.length) {
     patch.mcp = makeSessionMcpState(liveServers);
@@ -4378,30 +4343,41 @@ export function orphanedCapabilityPatch(
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
-/** Reconcile a chat's frozen capabilities with what is installed. A chat predating the
- *  frozen model snapshots the Settings default once; a confirmed chat drops removed
- *  servers, plugins and skills, the only mutation its capability state ever takes. */
-export function syncSessionCapabilities(
-  tab: Pick<Tab, "rootDir" | "mcpSetupPending" | "id">,
-  name: string,
-): void {
-  if (tab.mcpSetupPending) return;
+/** Canonical capability state with uninstalled names dropped. */
+function prunedCapabilityState(
+  state: SessionCapabilityState,
+  installed: InstalledCapabilities,
+): SessionCapabilityState {
+  const current = normalizeCapabilityState(state);
+  const patch = orphanedCapabilityPatch(current, installed);
+  return patch ? normalizeCapabilityState({ ...current, ...patch }) : current;
+}
+
+/** Reconcile a chat's capabilities with what is installed: legacy chats snapshot
+ *  Settings once, existing chats drop removed entries, and old pending gates migrate
+ *  to the new-chat defaults. */
+export function syncSessionCapabilities(tab: Pick<Tab, "rootDir" | "id">, name: string): void {
   try {
     const meta = loadSessionMeta(name);
-    // A session still awaiting its MCP confirmation is not legacy — the boot
-    // sweep owns it; backfilling the default here would make it look configured.
-    if (meta.mcpPending === true) return;
-    // A chat that predates the frozen model agreed to nothing, so its missing lists
-    // start empty. A chat that answered the picker keeps whatever it left undefined.
+    if (meta.mcpPending === true) {
+      migratePendingCapabilities(tab.rootDir, name);
+      return;
+    }
     const legacy = meta.mcp === undefined;
     const base = {
-      mcp: meta.mcp ?? sessionMcpFromConfig(tab.rootDir),
-      plugins: meta.plugins ?? (legacy ? [] : undefined),
-      skills: meta.skills ?? (legacy ? [] : undefined),
+      mcp:
+        meta.mcp === undefined
+          ? sessionMcpFromConfig(tab.rootDir)
+          : (normalizeSessionMcpState(meta.mcp) ?? {}),
+      plugins: normalizeSessionNameList(meta.plugins) ?? (legacy ? [] : undefined),
+      skills: normalizeSessionNameList(meta.skills) ?? (legacy ? [] : undefined),
     };
     const orphans = orphanedCapabilityPatch(base, installedCapabilities(tab.rootDir));
     if (!legacy && !orphans) return;
-    patchSessionMeta(name, { ...(legacy ? base : {}), ...orphans });
+    patchSessionMeta(name, {
+      ...(legacy ? { mcp: base.mcp, plugins: base.plugins ?? [], skills: base.skills ?? [] } : {}),
+      ...orphans,
+    });
     if (!orphans) return;
     emitDiagnostic(
       "session.capabilities.orphaned",
@@ -4424,34 +4400,6 @@ function effectiveMcpSpecs(tab: Tab): McpServerSpec[] {
   return applyMcpSessionOverrides(loadEffectiveMcpConfig(tab.rootDir), sessionMcpOverrides(tab));
 }
 
-/** Arm a session's setup gate: it withholds `$ready` until the picker is confirmed, and
- *  re-emits the pre-fill because a failed confirm re-arms instead of stranding the UI. */
-function armSessionGate(tab: Tab): void {
-  tab.mcpSetupPending = true;
-  const seed = tab.capabilitySeed ?? { subagents: false };
-  emitTabDiagnostic(tab, "tab.setup.required", { reason: "mcp-setup" }, "info");
-  emit(
-    {
-      type: "$mcp_setup",
-      ...capabilityRows(tab.rootDir, seed),
-      subagents: seed.subagents === true,
-    },
-    tab.id,
-  );
-}
-
-/** Report a failed confirm and re-arm the gate. The frontend dismisses the picker only
- *  on `$ready` / `$needs_setup`, so a silent failure strands it forever; re-confirming is
- *  safe because the capability patch is a full snapshot. */
-function failSessionSetup(tab: Tab, err: unknown): void {
-  emitDiagnosticError("mcp.session.configure.failed", err, {
-    tabId: tab.id,
-    details: tabDiagnosticState(tab),
-  });
-  emit({ type: "$error", message: `mcp_session_configure: ${messageOf(err)}` }, tab.id);
-  armSessionGate(tab);
-}
-
 /** Sign-in state for one configured server. Only HTTP/SSE entries carry a token, so a
  *  stdio server never grows a sign-in control. */
 function serverAuthState(
@@ -4463,8 +4411,7 @@ function serverAuthState(
 
 function emitMcpSpecs(tab: Tab): void {
   const normalized = loadEffectiveMcpConfig(tab.rootDir);
-  // Session-scoped view: the chat's frozen server set plus any plugin it did not
-  // enable. A legacy session with no plugins mirrors the Settings default.
+  // Session-scoped view: the chat's server set plus any plugin it did not enable.
   const disabledForSession = sessionDisabledServers(tab);
   const specs = normalized.map((spec) => {
     const raw = specToRaw(spec);
@@ -4477,9 +4424,7 @@ function emitMcpSpecs(tab: Tab): void {
     if (displayName) base.displayName = displayName;
     const auth = serverAuthState(spec);
     if (auth) base.auth = auth;
-    const sessionDisabled = disabledForSession
-      ? Boolean(spec.name && disabledForSession.has(spec.name))
-      : spec.disabled === true;
+    const sessionDisabled = spec.name ? disabledForSession.has(spec.name) : spec.disabled === true;
     if (sessionDisabled) base.sessionDisabled = true;
     const live =
       tab.mcpStatuses.get(raw) ?? (spec.name ? tab.mcpStatuses.get(spec.name) : undefined);
@@ -4511,7 +4456,7 @@ function emitMcpSpecs(tab: Tab): void {
 
 /** One plugin's MCP servers, resolved through the same normalizer the bridge uses so the
  *  card can never report a transport the bridge disagrees with. `active` is this chat's
- *  frozen decision: a plugin the chat never enabled bridges nothing. */
+ *  enabled state: a plugin the chat never enabled bridges nothing. */
 export function pluginServerInfos(
   tab: Pick<Tab, "mcpStatuses">,
   servers: Record<string, McpServerConfig>,
@@ -4562,7 +4507,7 @@ export function pluginSkillInfos(state: Pick<PluginState, "dir" | "skills">): Pl
 
 /** Plugin inventory for Settings > Plugins — the page renders this snapshot alone. */
 function emitPlugins(tab: Tab): void {
-  const chosen = new Set(sessionPlugins(tab.currentSession));
+  const chosen = new Set(readSessionCapabilities(tab).plugins);
   const plugins: PluginInfo[] = listPlugins().map((state) => {
     const ui = state.manifest.ui;
     const active = chosen.has(state.slug);
@@ -4590,10 +4535,10 @@ function emitPlugins(tab: Tab): void {
   emit({ type: "$plugins", plugins }, tab.id);
 }
 
-/** Installed standalone skills with this chat's frozen decision. Skills a plugin ships
+/** Installed standalone skills with this chat's enabled state. Skills a plugin ships
  *  appear inside that plugin's card instead: they cannot be switched on alone. */
 function emitSkills(tab: Tab): void {
-  const chosen = new Set(sessionSkills(tab.currentSession));
+  const chosen = new Set(readSessionCapabilities(tab).skills);
   const skills: SkillInfo[] = listSkills().map((skill) => ({
     id: skill.id,
     name: skill.name,
@@ -5614,8 +5559,8 @@ export function tabStatus(tab: Tab): TabStatusEvent {
     busy: tabBusy(tab),
     ...(tab.runtime ? { turn: tab.runtime.loop.currentTurn } : {}),
     // How many inputs are held for this tab: sends parked behind the active turn, plus a
-    // first message still owed to its capability answer. The desktop reads this to know
-    // its own send was accepted instead of lost.
+    // first message still owed to a ready runtime. The desktop reads this to know its
+    // own send was accepted instead of lost.
     queued: tab.parkedSends + (tab.owedTurn ? 1 : 0),
     compacting: tab.compactingManual,
     switching: tab.switching,
@@ -5920,18 +5865,12 @@ interface TurnAttempt {
 
 type SymbolEntry = { name: string; path: string; line: number; kind: string };
 
-/** A user turn held until the chat it minted has answered its capability picker. */
+/** A user turn held until the chat it belongs to has a ready runtime. */
 interface OwedTurn {
   session: string;
   content: string;
   images?: TurnImage[];
   clientId?: string;
-}
-
-/** Whether `owed` is still the turn parked on `tab`: the capability answer may have
- *  consumed it already, and a turn that ran owns its own events from then on. */
-function owedStillParked(tab: Tab, owed: OwedTurn | undefined): owed is OwedTurn {
-  return owed !== undefined && tab.owedTurn === owed;
 }
 
 interface Tab {
@@ -5961,9 +5900,7 @@ interface Tab {
    *  chat menu. `undefined` = subagents implicitly follow the main agent's
    *  model. Persisted in session meta like the main model. */
   currentSubagentModel?: string;
-  /** Whether the session this tab is bound to was minted with `spawn_subagent`.
-   *  Frozen per session: changing it rewrites the tool spec and a prompt section,
-   *  so only a session boundary (mint, restore, switch) may move it. */
+  /** Whether the session this tab is bound to currently has `spawn_subagent`. */
   subagents: boolean;
   /** Per-tab reasoning effort — restored from the session's meta on load so a config reset doesn't flip it back to the global default. */
   currentReasoningEffort: import("../../config.js").ReasoningEffort;
@@ -6014,17 +5951,12 @@ interface Tab {
     { kind: McpSpecStatus; reason?: string; toolCount?: number; tools?: string[] }
   >;
   mcpBridgePromise: Promise<void> | null;
-  /** Fresh chat: true until the user confirms this chat's capabilities — its enabled MCP
-   *  servers and its subagent flag. Withholds `$ready` (composer disabled) and defers the
-   *  runtime + bridge until `mcp_session_configure`. */
-  mcpSetupPending: boolean;
-  /** What that unconfirmed chat's picker is pre-filled with. Undefined = the New-chat
-   *  default (the Settings MCP set, subagents off); Duplicate seeds its source session's
-   *  frozen set so the clone starts faithful and the user can still diverge. */
-  capabilitySeed?: ChatCapabilitySeed;
-  /** A turn this channel owes once its capabilities are frozen, tagged with the session
-   *  it belongs to: Duplicate's trimmed transcript, or the first message that minted the
-   *  chat. Keyed so a rebound channel can never replay it elsewhere. */
+  /** Capability defaults an unbound tab carries until its first send mints a session.
+   *  Bound tabs read and write their session meta instead. */
+  pendingCapabilities?: SessionCapabilityState;
+  /** A turn this channel owes once its runtime exists, tagged with the session it belongs
+   *  to: Duplicate's trimmed transcript. Keyed so a rebound channel can never replay it
+   *  elsewhere. */
   owedTurn?: OwedTurn;
   /** True while a session switch is in progress — prevents stale events from the old turn. */
   switching: boolean;
@@ -6258,13 +6190,8 @@ function mintSessionFor(
   rootDir: string,
   prefs?: ModelPrefs,
   options: {
-    mcpSetup?: boolean;
-    /** Frozen MCP set for a chat whose capabilities are already answered; absent =
-     *  the Settings default. */
-    mcp?: SessionMcpState;
-    /** Session-creation flag, frozen into the meta: this chat either has the spawn
-     *  tool or it does not, for its whole life. */
-    subagents?: boolean;
+    /** Capability set frozen into the session; absent = new-chat defaults. */
+    capabilities?: SessionCapabilityState;
   } = {},
 ): string {
   // Seconds precision repeats when `new_chat` fires twice within one second —
@@ -6278,18 +6205,13 @@ function mintSessionFor(
   // UI must never be in, so there is no lazy mint.
   try {
     ensureSessionDir(name);
-    // Seed the session's MCP state from the Settings default so later default
-    // edits don't retroactively change an existing conversation.
+    // Freeze the whole capability set at mint so later Settings edits do not
+    // retroactively change an existing conversation.
+    const capabilities = options.capabilities ?? defaultSessionCapabilities(rootDir);
     patchSessionMeta(name, {
       workspace: rootDir,
       ...(prefs ?? {}),
-      // A gated fresh chat defers its MCP snapshot until the user confirms the
-      // server set (and is marked pending so a force-exit mid-picker is swept on
-      // the next boot); every other mint freezes the set now.
-      ...(options.mcpSetup
-        ? { mcpPending: true }
-        : { mcp: options.mcp ?? sessionMcpFromConfig(rootDir) }),
-      subagents: options.subagents === true,
+      ...capabilityMeta(capabilities),
     });
   } catch (err) {
     // meta is for filtering only: failure shouldn't block chat, but LOG
@@ -6349,8 +6271,10 @@ function stampSessionModelPrefs(tab: Tab): void {
  *  `editMode` pins the trailing "Permissions (live)" block to a just-saved selection so
  *  the block cannot lag the user's flip behind a config re-read. */
 export function refreshTabSystemPrompt(
-  tab: Pick<Tab, "rootDir" | "currentModel" | "system" | "subagents"> & {
+  tab: Pick<Tab, "rootDir" | "currentModel" | "system"> & {
     currentSession?: string;
+    pendingCapabilities?: SessionCapabilityState;
+    subagents?: boolean;
     /** Presence only: a tab whose toolset has not been built yet must not be rewritten. */
     toolset: object | null;
     /** Cost of the skill index in this prompt, measured here because this is where the
@@ -6364,19 +6288,18 @@ export function refreshTabSystemPrompt(
   opts?: { editMode?: EditMode },
 ): void {
   if (!tab.toolset) return;
-  const skills = sessionSkillIndex(tab.currentSession);
-  const plugins = pluginPromptEntries(tab.currentSession);
+  const capabilities = readSessionCapabilities(tab);
+  const skills = sessionSkillIndex(tab);
+  const plugins = pluginPromptEntries(tab);
   const built = codeSystemPromptParts(tab.rootDir, {
     modelId: tab.currentModel,
     editMode: opts?.editMode,
-    // The session's frozen flag, never live config: a settings edit must not
-    // rewrite the prefix of a conversation already in flight.
-    subagentsEnabled: sessionSubagentsEnabled(tab),
+    subagentsEnabled: capabilities.subagents,
     // Live config: the engine is read at call time, so the section that documents the
     // persistent page follows whichever engine is selected now.
     browserWebTools: webSearchDrivesBrowser(),
-    // Same rule for the skill index: skills are the set this chat froze at its
-    // session-start confirm, so installing one never rewrites a live prefix.
+    // The chat's enabled skills and plugins drive the index; installing one adds an
+    // inventory entry without granting it until its switch is enabled.
     skills,
     // Installed plugins, enabled or not: answering "what plugins do I have?" needs the
     // inventory, and a plugin install or removal rebuilds this prompt anyway.
@@ -6442,17 +6365,29 @@ function restoreSessionModelPrefs(tab: Tab, meta: SessionMeta): void {
   bindSessionSubagents(tab, sessionSubagentsEnabled(meta));
 }
 
-/** Bind the tab's subagent capability to the session it now runs, so the registry and
- *  the prompt section can never disagree with the frozen meta value. Session boundary
- *  only: flipping the flag inside one conversation would rewrite the cached prefix. */
-function bindSessionSubagents(tab: Tab, enabled: boolean): void {
-  // Re-registering rebuilds the tool's closure (and its spawn counters), so a bind
-  // that agrees with the tab's current value must not touch the registry.
-  const changed = tab.subagents !== enabled;
+/** Bind the tab's subagent capability to the session it now runs, so the registry, the
+ *  prefix tool list and the prompt section can never disagree with the session meta.
+ *  Used at session boundaries and by the live Parameters toggle. */
+export function bindSessionSubagents(tab: Tab, enabled: boolean): void {
+  // Re-registering rebuilds the tool's closure (and its spawn counters), so compare
+  // against the live registry as well as the cached flag before touching it.
+  const registered = tab.toolset ? Boolean(tab.toolset.tools.specOf("spawn_subagent")) : undefined;
+  const flagChanged = tab.subagents !== enabled;
+  const toolChanged = registered !== undefined && registered !== enabled;
   tab.subagents = enabled;
-  if (!changed || !tab.toolset) return;
-  tab.toolset.syncSubagentTools(enabled);
+  if (!tab.toolset || (!flagChanged && !toolChanged)) return;
+  if (toolChanged) tab.toolset.syncSubagentTools(enabled);
+  const prefix = tab.runtime?.loop.prefix;
+  if (prefix) {
+    if (enabled) {
+      const spec = tab.toolset.tools.specOf("spawn_subagent");
+      if (spec) prefix.addTool(spec);
+    } else {
+      prefix.removeTool("spawn_subagent");
+    }
+  }
   refreshTabSystemPrompt(tab);
+  tab.runtime?.loop.prefix.replaceSystem(tab.system);
 }
 
 /** Provider-specific "not configured yet" message for a model id — keeps a
@@ -6567,9 +6502,6 @@ export function tabHasCredential(tab: Tab): boolean {
 /** Re-emit the setup/ready gate for a tab after a credential or model change —
  *  `$ready` when the tab is now usable, `$needs_setup` when it regressed. */
 function emitTabGate(tab: Tab): void {
-  // An unanswered session-start picker owns the gate: `$ready` would close it and
-  // leave the confirm unsent, so the chat could run without its frozen set.
-  if (tab.mcpSetupPending) return;
   if (tabHasCredential(tab)) emit({ type: "$ready" }, tab.id);
   else emitNeedsSetup(tab);
 }
@@ -6787,7 +6719,7 @@ async function runAdversarialReview(
   tab: Tab,
   ctx: PostTurnReviewContext,
 ): Promise<PostTurnReviewResult | null> {
-  if (!sessionSubagentsEnabled(tab)) return null;
+  if (!tab.subagents) return null;
   if (!loadAdversarialReviewEnabled()) return null;
   if (!ctx.answer.trim()) return null;
   if (ctx.signal.aborted || turnStoppedByUser(tab)) return null;
@@ -7418,12 +7350,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       model?: string;
       reasoningEffort?: import("../../config.js").ReasoningEffort;
       subagentModel?: string;
-      /** Capability pre-fill for this gated chat's picker (Duplicate seeds its source
-       *  session's frozen set); absent = the New-chat default. */
-      capabilitySeed?: ChatCapabilitySeed;
-      /** Capabilities the caller already answered (the Duplicate popover): the session
-       *  mints with them frozen, so it never shows the picker. */
-      capabilityAnswer?: ChatCapabilitySeed;
+      /** Capabilities the mint freezes (Duplicate inherits its source session's set);
+       *  absent = the new-chat defaults. */
+      capabilities?: SessionCapabilityState;
       /** The client's create request this mint answers. */
       createRequestId?: string;
     },
@@ -7446,17 +7375,12 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     const groupId = restore?.groupId ?? nextGroupId();
     const groupMatch = /^g(\d+)$/.exec(groupId);
     if (groupMatch) groupCounter = Math.max(groupCounter, Number(groupMatch[1]));
-    // A channel mints its session eagerly at creation, and every mint is gated: its
-    // capabilities are chosen at that session boundary and frozen by the answer, either
-    // by the picker or by the caller that already asked (a duplicated session's popover).
-    // A restored conversation keeps the set frozen in its own meta, and a channel that
-    // comes back neutral mints nothing to gate. A PENDING channel has no workspace to
-    // mint into, so it tops out at neutral.
+    // A fresh channel mints eagerly with either its caller-supplied set (Duplicate)
+    // or the new-chat defaults. Restored conversations keep their own meta, and a
+    // neutral channel carries defaults until its first send mints a session.
     const skeleton = pending
       ? ({ kind: "neutral" } as const)
       : skeletonSessionFor(restore, adoptableRestoredSession(restore?.session, dir));
-    const answer = restore?.capabilityAnswer;
-    const gateSession = skeleton.kind === "mint" && answer === undefined;
     const tab: Tab = {
       id,
       groupId,
@@ -7472,9 +7396,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         restore?.reasoningEffort ??
         loadReasoningEffort(undefined, defaultReasoningEffortForModel(model)),
       ctxMaxOverride: loadContextTokens(),
-      // Every new session starts without the subagent tool unless the caller already
-      // asked for it; the session-start picker is the only other place to opt in, and a
-      // restored conversation re-reads its own meta.
       subagents: false,
       toolset: null,
       system: "",
@@ -7495,8 +7416,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       mcpRuntime: null,
       mcpStatuses: new Map(),
       mcpBridgePromise: null,
-      mcpSetupPending: gateSession,
-      capabilitySeed: restore?.capabilitySeed,
+      pendingCapabilities:
+        skeleton.kind === "neutral" ? defaultSessionCapabilities(dir) : undefined,
       switching: false,
       planSummary: { completed: 0, total: 0 },
       failoverExcluded: new Set<string>(),
@@ -7511,15 +7432,19 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     // Seed the flag from the session we are about to bind, not from the creation
     // default: the skeleton is announced (and its settings emitted) before startTabInit
     // reads the meta, and a later meta failure must not leave a tab claiming a
-    // capability its session never had. A clone reads back the answer the caller froze.
+    // capability its session never had. A clone reads back the set the caller froze.
+    const mintedCapabilities = restore?.capabilities ?? defaultSessionCapabilities(dir);
     if (restoredSession) {
       try {
-        tab.subagents = sessionSubagentsEnabled(loadSessionMeta(restoredSession));
+        tab.subagents = readSessionCapabilities({
+          rootDir: dir,
+          currentSession: restoredSession,
+        }).subagents;
       } catch {
         void 0; /* unreadable meta: keep the creation default; startTabInit logs the failure */
       }
-    } else if (answer) {
-      tab.subagents = answer.subagents === true;
+    } else if (skeleton.kind === "mint") {
+      tab.subagents = mintedCapabilities.subagents;
     }
     tab.currentSession =
       skeleton.kind === "adopt"
@@ -7532,7 +7457,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
                 reasoningEffort: tab.currentReasoningEffort,
                 subagentModel: tab.currentSubagentModel,
               },
-              { mcpSetup: gateSession, mcp: answer?.mcp, subagents: tab.subagents },
+              { capabilities: mintedCapabilities },
             )
           : "";
     tabs.set(tab.id, tab);
@@ -7582,7 +7507,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
    *  releases the composer with `$ready` — the deferred twin of `startTabInit`'s tail. */
   const activationBuilds = new Map<string, Promise<void>>();
   function ensureActiveToolset(tab: Tab): void {
-    if (tab.toolset || tab.pending || tab.mcpSetupPending || activationBuilds.has(tab.id)) return;
+    if (tab.toolset || tab.pending || activationBuilds.has(tab.id)) return;
     if (!tabHasCredential(tab)) return;
     const build = initTabToolset(tab, 1)
       .then(() => {
@@ -7625,12 +7550,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     tab.toolset = toolset;
     if (priority > 0) markPhase("first_toolset_ready");
     refreshTabSystemPrompt(tab);
-    if (tab.mcpSetupPending) {
-      // Fresh chat: hold the composer and the runtime until the user confirms the
-      // server set. The toolset exists so the picker can list servers; the runtime
-      // (and its tool-spec prefix) is built in the configure handler.
-      emitTabDiagnostic(tab, "tab.runtime.waiting-for-mcp-setup", undefined, "info");
-    } else if (tabCurrentModelUsable(tab)) {
+    if (tabCurrentModelUsable(tab)) {
       bridgeEndpointEnv();
       tab.runtime = buildRuntimeFor(tab);
       if (priority > 0) markPhase("first_runtime_ready");
@@ -8031,9 +7951,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     // Everything that can unblock the turn has run: wait for it to actually
     // finish before the tab disappears, or a child subagent outlives the session.
     await settleTurnBeforeClose(tab);
-    // A channel that closes without ever writing releases the mint it never filled: a
-    // gated fresh chat that never became a conversation, or a New chat the user closed
-    // before typing. The boot sweep is the force-exit equivalent.
+    // A channel that closes without ever writing releases the mint it never filled:
+    // a New chat the user closed before typing.
     const abandoned = tab.currentSession
       ? abandonedSessionOnClose({
           session: tab.currentSession,
@@ -8044,7 +7963,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         })
       : undefined;
     if (abandoned) {
-      tab.mcpSetupPending = false;
       if (deleteSession(abandoned)) {
         emitSessionsForWorkspace(tab.rootDir);
       } else {
@@ -8728,6 +8646,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     }
     tab.rootDir = target;
     tab.pending = false;
+    tab.pendingCapabilities = defaultSessionCapabilities(target);
+    tab.subagents = false;
     // A channel that changes workspace takes the target's group when one exists,
     // so every group still spans exactly one directory.
     tab.groupId = targetTab?.groupId ?? nextGroupId();
@@ -8776,13 +8696,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     if (resume) {
       loadSessionIntoTab(tab, resume.name, { abortTurn, cancelPendingGates, persistOpenTabs });
     } else {
-      // A workspace with no session lands NEUTRAL, not on the session-start picker: the
-      // composer has to take the first message before any chat exists, and that message
-      // mints the chat and answers for its capabilities. Gating the mint here keeps
-      // `$ready` back until the picker is answered, which closes the box being typed in.
-      // A stale gate withholds `$ready` the same way, so it goes with the session it
-      // belonged to.
-      tab.mcpSetupPending = false;
+      // A workspace with no session lands neutral: the first message mints a session
+      // with the pending capability defaults.
       rebindTabSession(tab, "");
     }
     if (tab.mcpRuntime) {
@@ -8798,8 +8713,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     // Let the frontend regroup: the tab's workspace (and now groupId) changed.
     emitTabOpened(tab, tab.id === lastActiveTabId);
     emitTabDiagnostic(tab, "workspace.switch.completed", { targetChars: target.length }, "info");
-    // Re-emit the setup/ready gate: a tab that was PENDING (no workspace) never
-    // got `$ready`, so the composer would stay disabled after assigning one.
+    // Re-emit the readiness gate: a tab that was pending (no workspace) never got
+    // `$ready`, so the composer would stay disabled after assigning one.
     emitTabGate(tab);
   }
 
@@ -8911,6 +8826,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
    *  `name` is the empty string for the neutral state (no session bound at all). */
   function rebindTabSession(tab: Tab, name: string): void {
     tab.currentSession = name;
+    if (!name) tab.pendingCapabilities = defaultSessionCapabilities(tab.rootDir);
+    bindSessionSubagents(tab, readSessionCapabilities(tab).subagents);
+    refreshTabSystemPrompt(tab);
     persistOpenTabs();
     rebuildTabRuntime(tab, { fresh: true });
     emit({ type: "$session_bound", name }, tab.id);
@@ -8930,6 +8848,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
    *  session creates that session HERE, carrying the message. A send is answered by its
    *  own `$session_bound` echo, not by a create request: nothing in the UI waits on it. */
   function bindSessionForSend(tab: Tab): void {
+    const capabilities = readSessionCapabilities(tab);
     const name = mintSessionFor(
       tab.rootDir,
       {
@@ -8937,25 +8856,17 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         reasoningEffort: tab.currentReasoningEffort,
         subagentModel: tab.currentSubagentModel,
       },
-      // The capability is chosen at every session boundary, this one included: the
-      // message minted the chat, so its picker asks for that chat and withholds `$ready`
-      // until it is answered.
-      { mcpSetup: true, subagents: tab.subagents },
+      { capabilities },
     );
+    tab.pendingCapabilities = undefined;
     rebindTabSession(tab, name);
-    // The answer owns this chat's prefix: `mcp_session_configure` bridges the confirmed
-    // servers and only then builds the runtime, so no pre-answer runtime may exist.
-    tab.runtime = null;
-    refreshTabSystemPrompt(tab);
     // List it now: the sidebar is where the user sees the chat they just started.
     emitSessionsForWorkspace(tab.rootDir);
-    armSessionGate(tab);
     emitTabDiagnostic(tab, "session.bind.completed", { name }, "info");
   }
 
-  /** What a send got: it can run now, it minted the chat and parked for the capability
-   *  answer, or it cannot run at all (the refusal was emitted). */
-  type TurnSession = "ready" | "setup" | "refused";
+  /** What a send got: it can run now, or it cannot run at all (the refusal was emitted). */
+  type TurnSession = "ready" | "refused";
 
   /** Every user turn funnels through here, so a channel holding no session creates the
    *  session its message lands in first. */
@@ -8968,7 +8879,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     // session would outlive the refusal below.
     if (!tab.currentSession && tab.runtime) {
       bindSessionForSend(tab);
-      return "setup";
+      return "ready";
     }
     if (!tab.runtime) {
       emitTurnEnded(tab, "stopped", { reason: notConfiguredMessage(tab.currentModel) });
@@ -9172,7 +9083,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   }
 
   /** Refresh both projections an MCP config write feeds: the Settings server list and
-   *  the capability pre-fill the Duplicate popover offers. */
+   *  the session's current server view. */
   function emitMcpConfigChanged(tab: Tab): void {
     emitMcpSpecs(tab);
     emitSettings(tab);
@@ -9190,9 +9101,23 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     }
   }
 
-  /** Refresh every projection a capability write feeds. An install re-bridges nothing: the
-   *  chat's set is the user's choice at creation, so a live chat must not gain the entry.
-   *  A removal does re-bridge, because tools that no longer exist must stop being offered. */
+  /** Drop capability names that the store no longer has, for the bound session or the
+   *  pending defaults of a new tab. */
+  function reconcileTabCapabilities(tab: Tab): void {
+    if (tab.currentSession) {
+      syncSessionCapabilities(tab, tab.currentSession);
+      return;
+    }
+    if (tab.pendingCapabilities) {
+      tab.pendingCapabilities = prunedCapabilityState(
+        tab.pendingCapabilities,
+        installedCapabilities(tab.rootDir),
+      );
+    }
+  }
+
+  /** Refresh every projection a capability write feeds. Installing only adds an
+   *  inventory row; removal re-bridges so vanished tools stop being offered. */
   function refreshAfterCapabilityWrite(
     tab: Tab,
     kind: CapabilityKind,
@@ -9200,10 +9125,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   ): void {
     // Pruning an orphan is the only session-meta write either path may make, and only a
     // removal can create one.
-    if (change === "removed" && tab.currentSession) {
-      syncSessionCapabilities(tab, tab.currentSession);
-    }
-    // A skill only feeds its own list and the frozen skill index; nothing to bridge.
+    if (change === "removed") reconcileTabCapabilities(tab);
+    // A skill only feeds its own list and the session skill index; nothing to bridge.
     if (kind === "skill") {
       emitSkills(tab);
       applyTabSystemPrompt(tab);
@@ -9216,18 +9139,75 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     if (change === "removed") void bridgeTabMcp(tab);
   }
 
+  /** Apply one live session capability toggle. The session meta and pending state are
+   *  updated first, then every projection and live consumer is refreshed. */
+  function applySessionCapabilityToggle(
+    tab: Tab,
+    kind: SessionCapabilityKind,
+    id: string | undefined,
+    enabled: boolean,
+  ): void {
+    try {
+      const current = readSessionCapabilities(tab);
+      const installed = {
+        ...installedCapabilities(tab.rootDir),
+        pluginServers: pluginServerOwners(),
+      };
+      const result = toggleSessionCapability(current, kind, id, enabled, installed);
+      if (!result.ok) {
+        emitToast(tab, result.error);
+        return;
+      }
+      if (kind === "subagents") {
+        writeSessionCapabilities(tab, result.state);
+        bindSessionSubagents(tab, result.state.subagents);
+        emitSettings(tab);
+        emitCtxBreakdown(tab);
+        return;
+      }
+      writeSessionCapabilities(tab, result.state);
+      if (kind === "skill") {
+        emitSkills(tab);
+        emitSettings(tab);
+        applyTabSystemPrompt(tab);
+        emitCtxBreakdown(tab);
+        return;
+      }
+      if (kind === "plugin") {
+        emitPlugins(tab);
+        emitSkills(tab);
+        emitMcpSpecs(tab);
+        emitSettings(tab);
+        applyTabSystemPrompt(tab);
+        emitCtxBreakdown(tab);
+        if (tab.toolset) void bridgeTabMcp(tab);
+        return;
+      }
+      emitMcpSpecs(tab);
+      emitSettings(tab);
+      emitCtxBreakdown(tab);
+      if (tab.toolset) void bridgeTabMcp(tab);
+    } catch (err) {
+      emitDiagnosticError("session.capability.toggle.failed", err, {
+        tabId: tab.id,
+        details: { kind, id: id ?? null, enabled, ...tabDiagnosticState(tab) },
+      });
+      emitToast(tab, `session_capability_toggle: ${messageOf(err)}`);
+    }
+  }
+
   /** The buildCodeToolset options shared by tab bootstrap and workspace switch. */
   function toolsetOptionsFor(tab: Tab, rootDir: string): Parameters<typeof buildCodeToolset>[0] {
     return {
       rootDir,
       getMcpSpecs: () => effectiveMcpSpecs(tab),
       getMcpToolSkips: () => tab.mcpRuntime?.toolSkips() ?? [],
-      // The chat's frozen sets, read at call time: the capability tools report what this
+      // The session's sets, read at call time: the capability tools report what this
       // session may use, never the Settings default.
-      getSessionPlugins: () => sessionPlugins(tab.currentSession),
-      getSessionSkills: () => sessionSkills(tab.currentSession),
+      getSessionPlugins: () => readSessionCapabilities(tab).plugins,
+      getSessionSkills: () => readSessionCapabilities(tab).skills,
       onCapabilitiesChanged: (kind, change) => refreshAfterCapabilityWrite(tab, kind, change),
-      subagentsEnabled: sessionSubagentsEnabled(tab),
+      subagentsEnabled: readSessionCapabilities(tab).subagents,
       onJobsChanged: () => emitJobs(),
       onRulesChanged: () => emitSettingsToAllTabs(),
       onShellOutput: shellOutputFor(tab),
@@ -9612,12 +9592,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     model?: string;
     reasoningEffort?: import("../../config.js").ReasoningEffort;
     subagentModel?: string;
-    /** Capability pre-fill for a fresh channel's setup picker. Absent = the New-chat
-     *  default; Duplicate seeds its source session's frozen set. */
-    capabilitySeed?: ChatCapabilitySeed;
-    /** Capabilities this channel was already created with (a duplicated session whose
-     *  popover asked): the mint freezes them and the channel never opens a picker. */
-    capabilityAnswer?: ChatCapabilitySeed;
+    /** Capability set a fresh channel mints with (Duplicate inherits its source
+     *  session's set); absent = the new-chat defaults. */
+    capabilities?: SessionCapabilityState;
     /** Marks this channel as a just-minted session: its first listing must not revalidate
      *  the whole store, and the claim it opened under stays held until it lands. Only
      *  `openClaimedChat` sets it, because it is what the gate answers with. */
@@ -9716,7 +9693,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         restored: restore !== undefined,
         focused: tab === first,
         active: restore?.active,
-        mcpSetupPending: tab.mcpSetupPending,
       });
       const startToolset = async (): Promise<void> => {
         if (tab !== first) await firstBootstrapSettled;
@@ -9725,10 +9701,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       };
       tab.initialization = startToolset()
         .then(() => {
-          if (tab.mcpSetupPending) {
-            // Composer stays disabled until `mcp_session_configure`; surface the picker.
-            armSessionGate(tab);
-          } else if (deferredBuild) {
+          if (deferredBuild) {
             // The activation path builds the toolset and answers with `$ready`.
             emitTabDiagnostic(tab, "tab.ready.deferred", undefined, "info");
           } else if (tabHasCredential(tab)) {
@@ -9747,8 +9720,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
             );
           }
           emitCtxBreakdown(tab);
-          // A clone owes its trimmed transcript as the first turn; nothing gates it,
-          // because its capability answer came with the duplicate request.
+          // A clone owes its trimmed transcript as the first turn once its runtime exists.
           runOwedSeed(tab);
           if (tab === first) settleFirstBootstrap();
         })
@@ -9967,17 +9939,14 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   }
 
   /** Everything a caller hands a fresh chat at open time. New chat and Duplicate both go
-   *  through `openFreshChat`, so they differ only in the capability answer and in the
-   *  transcript they seed; neither can freeze capabilities behind the user's back. */
+   *  through `openFreshChat`, so they differ only in the capability set they freeze and in
+   *  the transcript they seed; new chats use defaults, duplicates inherit their source. */
   type FreshChatSpec = {
     /** Models the mint stamps, so the chat runs on the agent the user picked instead of
      *  the global config default. */
     prefs: ModelPrefs;
-    /** Capabilities the caller already answered (the Duplicate popover): the mint freezes
-     *  them and the chat never gates. */
-    answer?: ChatCapabilitySeed;
-    /** Picker pre-fill for a chat that still has to ask; absent = the New-chat default. */
-    capabilities?: ChatCapabilitySeed;
+    /** Capability set the mint freezes; absent = the new-chat defaults. */
+    capabilities?: SessionCapabilityState;
     /** Transcript this chat owes once it can run (Duplicate). */
     seed?: ChatSeedTurn;
     /** Diagnostic scope for a failed open. */
@@ -9995,9 +9964,8 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     else appendSessionMessage(tab.currentSession, { role: "user", content: seed.content });
   }
 
-  /** Run the turn a channel owes, now that its capabilities are frozen and its runtime
-   *  exists. A tab with no runtime (unconfigured model) keeps the message on disk rather
-   *  than dropping it. */
+  /** Run the turn a channel owes once its runtime exists. A tab with no runtime
+   *  (unconfigured model) keeps the message on disk rather than dropping it. */
   function runOwedSeed(tab: Tab): void {
     const owed = tab.owedTurn;
     tab.owedTurn = undefined;
@@ -10058,8 +10026,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   }
 
   /** The ONE way a fresh chat is opened: workspace check, creation gate, announced mint,
-   *  lock handoff. It mints nothing itself (the tab skeleton does) and always hands it a
-   *  capability answer or a picker seed, so no caller can open a chat that skipped both. */
+   *  lock handoff. It mints nothing itself; the tab skeleton freezes the capability set. */
   function openFreshChat(tab: Tab, spec: FreshChatSpec): Tab | undefined {
     // A re-send of a request this daemon already answered: republish the answer rather
     // than mint a second session under a new name.
@@ -10084,8 +10051,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         model: spec.prefs.model,
         reasoningEffort: spec.prefs.reasoningEffort,
         subagentModel: spec.prefs.subagentModel,
-        capabilityAnswer: spec.answer,
-        capabilitySeed: spec.capabilities,
+        capabilities: spec.capabilities,
       },
       failed: (err) => {
         emitDiagnosticError(`session.${spec.origin}.failed`, err, {
@@ -10228,12 +10194,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   // steps are bounded so a polluted store cannot turn cleanup into a startup-wide read.
   setTimeout(() => {
     void (async () => {
-      try {
-        const pruned = await prunePendingMcpSessions({ maxCandidates: 128, maxMs: 2_000 });
-        if (pruned.length > 0) log.info(`pruned ${pruned.length} never-configured session(s)`);
-      } catch (err) {
-        log.warn(`pending-MCP session prune failed: ${messageOf(err)}`);
-      }
       try {
         const result = await quarantineOrphanSessions();
         if (result.moved.length > 0) {
@@ -10733,9 +10693,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         if (changed) writeConfig(cfg);
         tab.mcpStatuses.delete(msg.spec);
         if (parsedName) tab.mcpStatuses.delete(parsedName);
-        // The server no longer exists, so a chat that froze it as disabled is holding a
+        // The server no longer exists, so a chat that stored it as disabled is holding a
         // name nothing answers to; drop it with the rest of the orphaned capabilities.
-        if (changed && tab.currentSession) syncSessionCapabilities(tab, tab.currentSession);
+        if (changed) reconcileTabCapabilities(tab);
         emitMcpConfigChanged(tab);
         void bridgeTabMcp(tab);
       } catch (err) {
@@ -10748,9 +10708,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       return;
     }
     if (msg.cmd === "mcp_specs_toggle") {
-      // Edits the Settings DEFAULT (server-level). Takes effect for NEW chats only —
-      // a live session's server set is frozen at chat creation, so this never
-      // re-bridges the current session.
+      // Edits the Settings DEFAULT (server-level). Existing chats change their own
+      // server set through the MCP tab's session toggle, so this only updates the
+      // default for new chats.
       try {
         // A plugin's servers have no server-level switch: they follow the plugin in each
         // chat, so a default here would be a second, contradictory owner.
@@ -10821,9 +10781,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     if (msg.cmd === "plugins_uninstall") {
       try {
         uninstallPlugin(msg.name);
-        // The plugin is gone from this machine, so a chat that froze it must drop it
+        // The plugin is gone from this machine, so a chat that enabled it must drop it
         // now rather than keep a grant that a reinstall would silently revive.
-        if (tab.currentSession) syncSessionCapabilities(tab, tab.currentSession);
+        reconcileTabCapabilities(tab);
         refreshAfterPluginChange();
         void bridgeTabMcp(tab);
       } catch (err) {
@@ -10837,7 +10797,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     }
     if (msg.cmd === "plugins_toggle") {
       // Edits the Settings DEFAULT, like mcp_specs_toggle: only chats created later read
-      // it. A live chat's plugin set is frozen, so nothing here re-bridges or re-prompts.
+      // it. Existing chats toggle their own plugin set through the Plugins tab.
       try {
         if (!setPluginDisabled(msg.slug, msg.disabled)) {
           emitToast(tab, `plugins_toggle: unknown plugin "${msg.slug}"`);
@@ -10894,7 +10854,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
           emitToast(tab, "skills_uninstall: no skill named");
           return;
         }
-        if (tab.currentSession) syncSessionCapabilities(tab, tab.currentSession);
+        reconcileTabCapabilities(tab);
         emitSkills(tab);
         applyTabSystemPrompt(tab);
       } catch (err) {
@@ -10918,91 +10878,22 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       }
       return;
     }
-    if (msg.cmd === "mcp_session_configure") {
-      // Only a chat still awaiting setup may be configured; a repeat/duplicate
-      // confirm is a no-op because the first call already cleared the flag.
-      if (!tab.currentSession || !tab.mcpSetupPending) return;
-      try {
-        // Freeze this chat's capabilities — the MCP set, the plugins, the standalone
-        // skills and the subagent flag. Immutable from here on.
-        const subagents = msg.subagents === true;
-        patchSessionMeta(tab.currentSession, {
-          ...sessionSetupMeta(capabilityAnswer(configuredServerNames(tab.rootDir), msg)),
-          // An explicit `undefined` is dropped on write, clearing the pending marker.
-          mcpPending: undefined,
-        });
-        tab.mcpSetupPending = false;
-        // Bind before the runtime exists: the spawn tool and its prompt section have
-        // to be in the prefix `unlock` builds.
-        bindSessionSubagents(tab, subagents);
-        // The answer is now frozen into the session, so the composer must learn it
-        // before it renders (its subagent model picker keys off `$settings.subagents`).
-        emitSettings(tab);
-        emitMcpSpecs(tab);
-        const unlock = (): void => {
-          if (tabCurrentModelUsable(tab) && tab.toolset && !tab.runtime) {
-            bridgeEndpointEnv();
-            tab.runtime = buildRuntimeFor(tab);
-            emitTabDiagnostic(tab, "tab.runtime.ready", undefined, "info");
-          }
-          if (tabHasCredential(tab)) {
-            emitTabDiagnostic(tab, "tab.ready", undefined, "info");
-            emit({ type: "$ready" }, tab.id);
-          } else {
-            // The picker is answered either way: without a credential the tab lands on
-            // the setup screen, and only `$needs_setup` tells the frontend to stop
-            // waiting for a `$ready` that is never coming.
-            emitNeedsSetup(tab);
-          }
-          emitCtxBreakdown(tab);
-          // A chat opened by a caller that omitted the capability answer still owes its
-          // trimmed transcript, queued rather than written because the loop appends the
-          // blob itself. Now the answer exists, so run it.
-          runOwedSeed(tab);
-          // Nothing is owed once the chat is live. Cleared here rather than at the
-          // patch, so a re-armed gate still pre-fills from the same starting point.
-          tab.capabilitySeed = undefined;
-        };
-
-        if (!tab.toolset) {
-          unlock();
-          return;
-        }
-        // Bridge the confirmed servers BEFORE building the prefix so the frozen tool
-        // set is present from the first turn (no addTool churn). A server that fails to
-        // connect must not block the chat, so a bridge rejection still unlocks; only a
-        // failure to unlock re-arms the gate.
-        void bridgeTabMcp(tab)
-          .catch((err) => {
-            emitDiagnosticError("mcp.session.bridge.failed", err, {
-              tabId: tab.id,
-              details: tabDiagnosticState(tab),
-            });
-          })
-          .then(unlock)
-          .catch((err) => failSessionSetup(tab, err));
-      } catch (err) {
-        failSessionSetup(tab, err);
+    if (msg.cmd === "session_capability_toggle") {
+      const kind = msg.kind;
+      if (kind !== "mcp" && kind !== "plugin" && kind !== "skill" && kind !== "subagents") {
+        emitToast(tab, `session_capability_toggle: unknown kind "${String(kind)}"`);
+        return;
       }
-      return;
-    }
-    if (msg.cmd === "mcp_session_cancel") {
-      // Only a chat still awaiting setup can be cancelled. This closes just the
-      // channel (its session), NOT the whole workspace tab. `closeChannel` also
-      // discards the never-confirmed session.
-      if (!tab.mcpSetupPending || !tab.currentSession) return;
-      const sibling = channelsInWorkspaceTab(Array.from(tabs.values()), tab).find(
-        (channel) => channel.id !== tab.id,
-      );
-      // Focus the sibling FIRST: otherwise $tab_closed bounces the active tab to
-      // an arbitrary remaining one instead of keeping the user in place.
-      if (sibling) focusSessionChannel(sibling);
-      closeChannel(tab).catch((err) => {
-        emitDiagnosticError("mcp.session.cancel.failed", err, {
-          tabId: tab.id,
-          details: tabDiagnosticState(tab),
-        });
-      });
+      if (kind === "subagents") {
+        applySessionCapabilityToggle(tab, kind, undefined, msg.enabled === true);
+        return;
+      }
+      const id = typeof msg.id === "string" ? msg.id.trim() : "";
+      if (!id) {
+        emitToast(tab, `session_capability_toggle: ${kind} needs an id`);
+        return;
+      }
+      applySessionCapabilityToggle(tab, kind, id, msg.enabled === true);
       return;
     }
     if (msg.cmd === "mcp_extension_status") {
@@ -11505,10 +11396,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       // Clone this conversation into a NEW session on the same models, trimmed to the
       // newest `duplicateSessionTokens` tokens. The frontend ships the export markdown
       // (the export format lives there); we trim it here where the accurate DeepSeek
-      // tokenizer lives. The popover already asked which MCP servers and whether
-      // subagents the copy may use, so the clone mints with that answer frozen and runs
-      // the context itself: a copy is a warm continuation, not a chat to set up again.
-      // The workspace refusal is `openFreshChat`'s, so both chat kinds share it.
+      // tokenizer lives. The clone inherits this session's current capability set and
+      // runs the context itself: a copy is a warm continuation, not a chat to set up
+      // again. The workspace refusal is `openFreshChat`'s, so both chat kinds share it.
       const markdown = typeof msg.markdown === "string" ? msg.markdown : "";
       const requestId = mutationRequestId(msg.requestId);
       if (!markdown.trim()) {
@@ -11517,20 +11407,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         return;
       }
       const context = buildDuplicateContext(markdown, loadDuplicateSessionTokens());
-      // A caller that omits `enabled` never asked, so the clone falls back to the
-      // in-chat picker — pre-filled with this session's own frozen capabilities, so a
-      // faithful copy is one confirm away and the toggles are there to diverge.
-      const frozen = Array.isArray(msg.enabled)
-        ? sessionSetupMeta(capabilityAnswer(configuredServerNames(tab.rootDir), msg))
-        : undefined;
-      const answer: ChatCapabilitySeed | undefined = frozen
-        ? {
-            mcp: frozen.mcp,
-            plugins: frozen.plugins,
-            skills: frozen.skills,
-            subagents: frozen.subagents === true,
-          }
-        : undefined;
       openFreshChat(tab, {
         origin: "duplicate",
         requestId,
@@ -11539,7 +11415,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
           reasoningEffort: tab.currentReasoningEffort,
           subagentModel: tab.currentSubagentModel,
         },
-        ...(answer ? { answer } : { capabilities: chatCapabilitySeed(tab) }),
+        capabilities: readSessionCapabilities(tab),
         seed: { content: context, autoRun: loadDuplicateSessionAutoProceed() },
       });
       return;
@@ -12291,14 +12167,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     if (msg.cmd === "user_input") {
       const session = ensureTurnSession(tab);
       if (session === "refused") return;
-      // A chat minted by this send owes it a turn that may run only once the capability
-      // picker is answered. The raw text is parked first, so the daemon already reports a
-      // held input while the attachments below resolve.
-      const owed: OwedTurn | undefined =
-        session === "setup"
-          ? { session: tab.currentSession, content: msg.text, clientId: msg.clientId }
-          : undefined;
-      if (owed) tab.owedTurn = owed;
       void (async () => {
         let text = msg.text;
         let attachments = msg.images ? [...msg.images] : [];
@@ -12319,25 +12187,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
             images = await resolveUserImages(attachments, tab.rootDir);
           } catch (err) {
             const reason = `Image attach failed: ${(err as Error).message}`;
-            // The answer may already have started the owed turn: that turn owns the
-            // terminal event, so the failure is reported instead of settled here.
-            if (owed && !owedStillParked(tab, owed)) {
-              emit({ type: "$notice", text: reason, severity: "error" }, tab.id);
-              return;
-            }
-            if (owed) tab.owedTurn = undefined;
             emitTurnEnded(tab, "stopped", { reason });
             return;
           }
-        }
-        if (owed) {
-          // The picker can answer while the attachments resolve; a turn already taken
-          // is the one that runs, so only a still-parked send is refined in place.
-          if (owedStillParked(tab, owed)) {
-            owed.content = text;
-            owed.images = images;
-          }
-          return;
         }
         void runTurn(tab, text, images, msg.clientId);
       })();

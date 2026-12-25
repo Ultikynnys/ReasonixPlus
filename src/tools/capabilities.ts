@@ -1,5 +1,5 @@
 /** Agent-facing tools that install, remove and inventory plugins, skills and MCP servers.
- *  Every write lands in the store Settings edits; a chat's own set stays frozen. */
+ *  Every write lands in the store Settings edits; a chat's enabled set is session-owned. */
 
 import { join } from "node:path";
 import { messageOf } from "@reasonix/core-utils";
@@ -14,7 +14,7 @@ import {
   type CapabilityChange,
   type CapabilityKind,
   type ServerRowOptions,
-  freezeNote,
+  capabilityInstallNote,
   notifyHost,
   pluginServerOwners,
   serverRows,
@@ -25,9 +25,9 @@ export interface CapabilityToolsOptions extends ServerRowOptions {
   homeDir?: string;
   /** Injectable transfer step so tests never shell out to git. */
   copy?: InstallCopy;
-  /** Plugin slugs this chat froze at its session start. Absent: the host reports no session state. */
+  /** Plugin slugs this chat has enabled. Absent: the host reports no session state. */
   getSessionPlugins?: () => readonly string[];
-  /** Standalone skill ids this chat froze at its session start. */
+  /** Standalone skill ids this chat has enabled. */
   getSessionSkills?: () => readonly string[];
   /** Fired after a store write so a host can refresh the projections that read it. */
   onCapabilitiesChanged?: (kind: CapabilityKind, change: CapabilityChange) => void;
@@ -48,7 +48,7 @@ function success<T extends Record<string, unknown>>(payload: T): string {
   return JSON.stringify({ success: true, ...payload });
 }
 
-/** A frozen id list as a membership set, or undefined when the host reports none. */
+/** An enabled id list as a membership set, or undefined when the host reports none. */
 function setOf(ids: readonly string[] | undefined): Set<string> | undefined {
   return ids ? new Set(ids) : undefined;
 }
@@ -63,7 +63,7 @@ export function registerCapabilityTools(
   registry.register({
     name: "install_skill",
     description:
-      "Install one skill (a directory or repository holding SKILL.md), or every skill a folder of them holds, into the global skill store. Accepts a git URL, owner/repo, or a local directory. All or nothing: a collision or an unreadable SKILL.md leaves the store untouched. A chat's skill set is the user's choice at creation, so nothing here turns a skill on for this chat.",
+      "Install one skill (a directory or repository holding SKILL.md), or every skill a folder of them holds, into the global skill store. Accepts a git URL, owner/repo, or a local directory. All or nothing: a collision or an unreadable SKILL.md leaves the store untouched. A chat's skill set is toggled in the chat panel, so nothing here turns a skill on for this chat.",
     parameters: {
       type: "object",
       properties: {
@@ -85,7 +85,7 @@ export function registerCapabilityTools(
           installed: installed.ids.map((id) => ({ id, path: join(root, id, SKILL_ENTRY_FILE) })),
           store: root,
           enabled_in_this_chat: false,
-          note: `${freezeNote("skill")} Following its SKILL.md directly still works here.`,
+          note: `${capabilityInstallNote("skill")} Following its SKILL.md directly still works here.`,
         });
       } catch (err) {
         return failure(messageOf(err));
@@ -166,7 +166,7 @@ export function registerCapabilityTools(
           skills: state?.skills.map((skill) => skill.name) ?? [],
           servers: Object.keys(state?.servers ?? {}),
           enabled_in_this_chat: false,
-          note: freezeNote("plugin"),
+          note: capabilityInstallNote("plugin"),
         });
       } catch (err) {
         return failure(messageOf(err));

@@ -10,7 +10,6 @@ import type {
   BtwResultEvent,
   BunInstall,
   BunInstallEvent,
-  CapabilityChoice,
   ChangelogEvent,
   CheckpointRequiredEvent,
   CheckpointVerdict,
@@ -59,8 +58,6 @@ import type {
   McpExtensionServerState,
   McpExtensionStatus,
   McpExtensionStatusEvent,
-  McpSetupEvent,
-  McpSetupServer,
   McpSpecInfo,
   McpSpecStatus,
   McpSpecsEvent,
@@ -100,7 +97,6 @@ import type {
   PlaywrightMcpConnectionMode,
   PluginInfo,
   PluginServerInfo,
-  PluginSetupEntry,
   PluginSkillInfo,
   PluginsEvent,
   ProtocolErrorEvent,
@@ -113,6 +109,7 @@ import type {
   RevisionRequiredEvent,
   RevisionVerdict,
   SessionBoundEvent,
+  SessionCapabilityKind,
   SessionEmptyEvent,
   SessionEventRecord,
   SessionEventType,
@@ -125,7 +122,6 @@ import type {
   SettingsPayload,
   KernelErrorEvent as SharedKernelErrorEvent,
   SkillInfo,
-  SkillSetupEntry,
   SkillsEvent,
   StepCompletedEvent,
   TabClosedEvent,
@@ -200,17 +196,13 @@ export type {
   PlaywrightExtensionBrowser,
   McpSpecInfo,
   McpSpecsEvent,
-  McpSetupEvent,
-  McpSetupServer,
   McpSpecStatus,
-  CapabilityChoice,
+  SessionCapabilityKind,
   PluginInfo,
   PluginServerInfo,
-  PluginSetupEntry,
   PluginSkillInfo,
   PluginsEvent,
   SkillInfo,
-  SkillSetupEntry,
   SkillsEvent,
   MemoryDetailEvent,
   MemoryEntryDetail,
@@ -334,7 +326,6 @@ export type IncomingEvent = { tabId?: string } & (
   | McpSpecsEvent
   | PluginsEvent
   | SkillsEvent
-  | McpSetupEvent
   | McpExtensionStatusEvent
   | McpExtensionCheckEvent
   | MailAuthEvent

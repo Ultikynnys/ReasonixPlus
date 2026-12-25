@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// Mounts the full App against a mocked Tauri bridge: the header's Duplicate button must
-// raise the SAME centered capability dialog the session-start gate uses, pre-filled with
-// what this chat runs with, and hand the daemon the set the user confirmed.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+// Duplicate is immediate: the copy inherits the source session's current capabilities,
+// and the user adjusts them afterward in Parameters or the chat panel tabs.
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../desktop/src/App";
@@ -12,16 +11,11 @@ import {
   mockDesktopHost,
   resetDesktopHost,
   sent,
+  appSettings as settings,
   settle,
 } from "./support/desktop-harness";
 
-const rows = [
-  { name: "playwright", enabled: true, builtin: true },
-  { name: "ghidra", enabled: false, builtin: false },
-];
-
-/** One active tab on session "A", which has a transcript and two configured servers. */
-async function boot(capabilityPrefill = rows, subagents = false) {
+async function boot(subagents = false) {
   await feed({ type: "$connected" });
   await feed({
     type: "$tabs_snapshot",
@@ -41,15 +35,8 @@ async function boot(capabilityPrefill = rows, subagents = false) {
   await feed(
     {
       type: "$settings",
-      reasoningEffort: "medium",
-      editMode: "follow",
-      quickSendId: "proceed",
-      quickSends: [],
-      workspaceDir: WS,
-      recentWorkspaces: [WS],
-      model: "deepseek-v4-flash",
+      ...settings(WS),
       subagents,
-      capabilityPrefill,
       version: "0.50.1",
     },
     "t1",
@@ -84,15 +71,12 @@ async function boot(capabilityPrefill = rows, subagents = false) {
   await settle(30);
 }
 
-function openDuplicate(): HTMLElement {
-  // The row menu is where a session's duplicate entry lives now; the header that
-  // used to carry it is gone.
+function duplicateFromMenu(): void {
   fireEvent.click(screen.getByRole("button", { name: "Session actions" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
-  return screen.getByRole("dialog", { name: "Duplicate session" });
 }
 
-describe("desktop — Duplicate capability dialog", () => {
+describe("desktop — immediate Duplicate", () => {
   beforeEach(() => {
     mockDesktopHost();
   });
@@ -101,74 +85,38 @@ describe("desktop — Duplicate capability dialog", () => {
     resetDesktopHost();
   });
 
-  it("raises the same centered, backdrop-dimmed dialog the session gate uses", async () => {
+  it("sends duplicate_session immediately without opening a dialog", async () => {
     render(<App />);
     await settle();
     await boot();
 
-    const dialog = openDuplicate();
-    // One modal: same overlay, same card, same dimmed backdrop the New chat gate shows.
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.querySelector(".mcp-setup-card")).toBeTruthy();
-    expect((dialog as HTMLElement).style.position).toBe("fixed");
-    expect((dialog as HTMLElement).style.inset).toBe("0px");
-    expect((dialog as HTMLElement).style.background).toContain("rgba");
-  });
-
-  it("pre-fills the switches from what this chat runs with", async () => {
-    render(<App />);
-    await settle();
-    await boot(rows, true);
-
-    const dialog = openDuplicate();
-    expect(
-      within(dialog).getByRole("switch", { name: "playwright" }).getAttribute("aria-checked"),
-    ).toBe("true");
-    expect(
-      within(dialog).getByRole("switch", { name: "ghidra" }).getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(
-      within(dialog).getByRole("switch", { name: "Subagents" }).getAttribute("aria-checked"),
-    ).toBe("true");
-  });
-
-  it("sends the confirmed server set and subagent flag, then closes", async () => {
-    render(<App />);
-    await settle();
-    await boot();
-
-    const dialog = openDuplicate();
-    fireEvent.click(within(dialog).getByRole("switch", { name: "ghidra" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
-    // sendRpc queues on the tab's rpc chain, so the command lands a microtask later.
+    duplicateFromMenu();
     await settle();
 
+    expect(screen.queryByRole("dialog")).toBeNull();
     const duplicate = sent.find((msg) => msg.cmd === "duplicate_session");
     expect(duplicate).toBeDefined();
-    expect((duplicate?.enabled as string[]).slice().sort()).toEqual(["ghidra", "playwright"]);
-    expect(duplicate?.subagents).toBe(false);
-    expect(screen.queryByRole("dialog", { name: "Duplicate session" })).toBeNull();
+    expect(typeof duplicate?.markdown).toBe("string");
+    expect(duplicate?.markdown).toContain("hello from session A");
+    expect(duplicate).not.toHaveProperty("enabled");
+    expect(duplicate).not.toHaveProperty("plugins");
+    expect(duplicate).not.toHaveProperty("skills");
+    expect(duplicate).not.toHaveProperty("subagents");
+    expect(typeof duplicate?.requestId).toBe("string");
   });
 
-  it("closes without duplicating when dismissed", async () => {
+  it("does not duplicate while another session mutation is in flight", async () => {
     render(<App />);
     await settle();
     await boot();
 
-    const dialog = openDuplicate();
-    fireEvent.click(within(dialog).getByLabelText("Back"));
-
-    expect(screen.queryByRole("dialog", { name: "Duplicate session" })).toBeNull();
-    expect(sent.some((msg) => msg.cmd === "duplicate_session")).toBe(false);
-  });
-
-  it("says so plainly when no MCP server is configured", async () => {
-    render(<App />);
+    duplicateFromMenu();
     await settle();
-    await boot([]);
+    const first = sent.filter((msg) => msg.cmd === "duplicate_session").length;
 
-    const dialog = openDuplicate();
-    expect(within(dialog).getByText(/No MCP servers configured/)).toBeTruthy();
-    expect(within(dialog).getByRole("switch", { name: "Subagents" })).toBeTruthy();
+    duplicateFromMenu();
+    await settle();
+    const second = sent.filter((msg) => msg.cmd === "duplicate_session").length;
+    expect(second).toBe(first);
   });
 });

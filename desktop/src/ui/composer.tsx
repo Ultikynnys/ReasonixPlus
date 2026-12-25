@@ -326,8 +326,7 @@ function TargetTab({
 }
 
 /** The main pill's dropdown: one catalog, two targets. The agent model is always
- *  offered; the subagent tab exists only for a session minted with subagents, which
- *  is a capability frozen at chat creation. */
+ *  offered; the subagent tab exists only while the session has subagents enabled. */
 function ModelPickerMenu({
   tab,
   onTabChange,
@@ -353,7 +352,7 @@ function ModelPickerMenu({
   const tabId = (target: ModelTarget) => `${panelId}-${target}`;
   // One list drives the band, the panel's label and the picker: a target cannot be
   // offered by the header and routed somewhere else. The subagent entry exists only
-  // for a session minted with subagents, a capability frozen at chat creation.
+  // while the session has subagents enabled.
   const agentTarget: ModelTargetEntry = {
     target: "agent",
     label: t("composer.agentModel"),
@@ -512,7 +511,7 @@ export function Composer({
   sessionName?: string;
   /** Whether this session was minted with the subagent tool. Without the tool the
    *  subagent model has nothing to spawn, so its tab is hidden rather than
-   *  disabled — the capability is frozen at chat creation, never toggled here. */
+   *  disabled — the Parameters tab owns the session toggle. */
   subagentsEnabled?: boolean;
   reasoningEffort: ReasoningEffort;
   /** Effort levels the active model accepts. The menu offers only these and

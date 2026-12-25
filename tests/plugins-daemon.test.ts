@@ -4,14 +4,11 @@ import { join } from "node:path";
 import type { McpSpecInfo, McpSpecStatus } from "@reasonix/core-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type CapabilityAnswer,
   labelPluginServers,
   orphanedCapabilityPatch,
-  pluginPrefill,
   pluginServerInfos,
   pluginSkillInfos,
   sessionMcpOverrides,
-  sessionSetupMeta,
   syncSessionCapabilities,
 } from "../src/cli/commands/desktop.js";
 import { saveMcpOAuth, writeConfig } from "../src/config.js";
@@ -131,39 +128,6 @@ describe("labelPluginServers", () => {
   });
 });
 
-describe("sessionSetupMeta", () => {
-  const answer = (overrides: Partial<CapabilityAnswer> = {}): CapabilityAnswer => ({
-    configuredServers: [],
-    servers: [],
-    plugins: [],
-    skills: [],
-    subagents: false,
-    ...overrides,
-  });
-
-  it("freezes the MCP set, the plugins, the skills and the subagent flag together", () => {
-    const meta = sessionSetupMeta(
-      answer({
-        configuredServers: ["playwright", "github"],
-        servers: ["github"],
-        plugins: ["notfair", "notfair"],
-        skills: ["churn-analysis"],
-        subagents: true,
-      }),
-    );
-    expect(meta.mcp).toEqual({ disabledServers: ["playwright"] });
-    expect(meta.plugins).toEqual(["notfair"]);
-    expect(meta.skills).toEqual(["churn-analysis"]);
-    expect(meta.subagents).toBe(true);
-  });
-
-  it("records explicit empty sets when the chat picked none", () => {
-    const meta = sessionSetupMeta(answer());
-    expect(meta.plugins).toEqual([]);
-    expect(meta.skills).toEqual([]);
-  });
-});
-
 describe("pluginSkillInfos", () => {
   let root: string;
 
@@ -201,58 +165,6 @@ describe("pluginSkillInfos", () => {
       skills: indexPluginSkills(root, { skillsDirs: ["holder"] }),
     });
     expect(infos.map((info) => info.root)).toEqual(["holder"]);
-  });
-});
-
-describe("pluginPrefill", () => {
-  const installed = [
-    { slug: "notfair", displayName: "NotFair" },
-    { slug: "other", displayName: "Other" },
-  ];
-
-  it("offers every installed plugin on for a new chat", () => {
-    expect(pluginPrefill(installed, { subagents: false })).toEqual([
-      { name: "notfair", displayName: "NotFair", enabled: true },
-      { name: "other", displayName: "Other", enabled: true },
-    ]);
-  });
-
-  it("starts a plugin Settings switched off off for a new chat", () => {
-    expect(
-      pluginPrefill(
-        [
-          { slug: "notfair", displayName: "NotFair", disabled: true },
-          { slug: "other", displayName: "Other", disabled: false },
-        ],
-        { subagents: false },
-      ),
-    ).toEqual([
-      { name: "notfair", displayName: "NotFair", enabled: false },
-      { name: "other", displayName: "Other", enabled: true },
-    ]);
-  });
-
-  it("lets a duplicate's frozen set win over the Settings default", () => {
-    expect(
-      pluginPrefill([{ slug: "notfair", displayName: "NotFair", disabled: true }], {
-        subagents: false,
-        plugins: ["notfair"],
-      }),
-    ).toEqual([{ name: "notfair", displayName: "NotFair", enabled: true }]);
-  });
-
-  it("pins a duplicate to its source session's frozen set", () => {
-    expect(pluginPrefill(installed, { subagents: false, plugins: ["notfair"] })).toEqual([
-      { name: "notfair", displayName: "NotFair", enabled: true },
-      { name: "other", displayName: "Other", enabled: false },
-    ]);
-  });
-
-  it("leaves everything off when the source chat picked none", () => {
-    expect(pluginPrefill(installed, { subagents: false, plugins: [] })).toEqual([
-      { name: "notfair", displayName: "NotFair", enabled: false },
-      { name: "other", displayName: "Other", enabled: false },
-    ]);
   });
 });
 
@@ -379,8 +291,8 @@ describe("syncSessionCapabilities", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function tab(pending = false) {
-    return { id: "tab-1", rootDir: root, mcpSetupPending: pending };
+  function tab() {
+    return { id: "tab-1", rootDir: root };
   }
 
   function chat(name: string, meta: Record<string, unknown>): string {
@@ -425,11 +337,13 @@ describe("syncSessionCapabilities", () => {
     expect(loadSessionMeta("intact")).toEqual(before);
   });
 
-  it("leaves a chat whose setup gate is still open alone", () => {
+  it("migrates an old unconfirmed chat to the new defaults and drops its marker", () => {
     chat("gated", { mcpPending: true });
-    syncSessionCapabilities(tab(true), "gated");
     syncSessionCapabilities(tab(), "gated");
-    expect(loadSessionMeta("gated").mcp).toBeUndefined();
-    expect(loadSessionMeta("gated").mcpPending).toBe(true);
+    const meta = loadSessionMeta("gated");
+    expect(meta.mcp).toEqual({});
+    expect(meta.plugins).toEqual([]);
+    expect(meta.skills).toEqual([]);
+    expect(meta.mcpPending).toBeUndefined();
   });
 });

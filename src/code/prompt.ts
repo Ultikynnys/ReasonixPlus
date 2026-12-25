@@ -90,7 +90,7 @@ export interface PluginPromptEntry {
   /** Skill roots the plugin ships, absolute, as the store reports them. */
   skillsRoots: readonly string[];
   skillCount: number;
-  /** True when this chat enabled the plugin at its session-start confirm. */
+  /** True while this chat has the plugin enabled. */
   enabled: boolean;
 }
 
@@ -100,7 +100,7 @@ export const PLUGINS_MAX_CHARS = 2_000;
 function pluginsSection(plugins: readonly PluginPromptEntry[]): string {
   const head = `# Plugins
 
-Installed agent plugins (Settings > Plugins). A plugin's skills are usable only in a chat whose start enabled it, so a plugin marked "not enabled here" contributes nothing to this chat. \`install_plugin\` and \`uninstall_plugin\` manage this store; which chat may use a plugin is the user's call.`;
+Installed agent plugins (Settings > Plugins). A plugin's skills are usable only in a chat that has it enabled, so a plugin marked "not enabled here" contributes nothing to this chat. \`install_plugin\` and \`uninstall_plugin\` manage this store; the chat panel tabs control which chats enable them.`;
   const lines: string[] = [];
   let used = head.length;
   let dropped = 0;
@@ -146,7 +146,7 @@ function skillsSection(skills: readonly SkillIndexEntry[]): string {
   const rootLines = [...roots].map(([owner, dirs]) => `- ${owner}: ${rootList(dirs)}`).join("\n");
   const head = `# Skills
 
-Workflow files come from a standalone skill or from a plugin. \`install_skill\` and \`uninstall_skill\` manage the standalone store; the index below is this chat's own frozen set. When a request matches a skill's description, read its SKILL.md completely and follow it: the file is authoritative over your own approach. Do not open one for work its description does not cover.
+Workflow files come from a standalone skill or from a plugin. \`install_skill\` and \`uninstall_skill\` manage the standalone store; the index below is this chat's enabled set. When a request matches a skill's description, read its SKILL.md completely and follow it: the file is authoritative over your own approach. Do not open one for work its description does not cover.
 
 Skill roots (a directory of skill directories, or a single skill directory):
 
@@ -283,7 +283,7 @@ Plugins, skills and MCP servers are the three ways this harness gains abilities.
 
 - \`list_capabilities\` reports every installed plugin, standalone skill and MCP server, and which of them this chat may use. \`list_mcp_bridges\` names the tools bridged behind each server.
 - \`install_plugin\` / \`uninstall_plugin\`, \`install_skill\` / \`uninstall_skill\`, and \`add_mcp_server\` / \`remove_mcp_server\` change what is installed. They write the user's config or store directly, and a refusal names the tool the case needs.
-- **Enabling is never yours.** The user alone decides which plugins, skills and servers a chat may use, and fixes that set when the chat is created. No tool changes it: an install lands in chats created afterwards, where the user picks it, and a removal only takes away. Never claim a capability works in this chat because you installed it, and never edit config.json, a session's meta or a store directory by hand to get around that.
+- **Enabling is never yours.** The user alone decides which plugins, skills and servers a chat may use, and toggles them in that chat's tabs. No tool changes it: an install adds to the inventory without enabling it, and a removal only takes away. Never claim a capability works in this chat because you installed it, and never edit config.json, a session's meta or a store directory by hand to get around that.
 
 # Task execution
 
@@ -572,15 +572,12 @@ export interface CodeSystemPromptOptions {
   /** Home directory the memory stack resolves against. Defaults to the real home; hosts and tests pass
    *  it so a prompt can be composed hermetically instead of picking up whatever the machine happens to hold. */
   homeDir?: string;
-  /** Whether this SESSION was minted with the subagent tool. Read from the session's
-   *  frozen meta by the host: a live settings edit must not rewrite a cached prefix. */
+  /** Whether this session currently has the subagent tool enabled. */
   subagentsEnabled?: boolean;
   /** Whether the selected web search engine drives a managed browser. Only that engine
    *  offers the persistent page the matching section documents. */
   browserWebTools?: boolean;
-  /** Skills this chat may use: the standalone ones its confirm froze, plus those the
-   *  plugins it froze ship. Read from the session's frozen meta at call time, so a skill
-   *  installed mid-chat reaches the next new chat, never a rebuilt prefix. */
+  /** Skills this chat has enabled: standalone skills plus those its enabled plugins ship. */
   skills?: readonly SkillIndexEntry[];
   /** Installed plugins, enabled or not. Unlike the skill index this reads LIVE config:
    *  the point is that a chat can answer "what plugins are installed?" even when it

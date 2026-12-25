@@ -9,7 +9,7 @@ import {
 } from "../src/cli/commands/desktop.js";
 import { codeSystemPrompt } from "../src/code/prompt.js";
 import { writeConfig } from "../src/config.js";
-import { patchSessionMeta } from "../src/memory/session.js";
+import { ensureSessionDir, patchSessionMeta } from "../src/memory/session.js";
 import { MemoryStore } from "../src/memory/user.js";
 import { ToolRegistry } from "../src/tools.js";
 import { unsetEnv } from "./support/env-sandbox.js";
@@ -233,7 +233,7 @@ describe("refreshTabSystemPrompt — session MCP overlay", () => {
   });
 
   it("renders the subagent section from the session's flag alone", () => {
-    // A session minted without the tool stays silent however the workspace is configured.
+    // A session with subagents off stays silent however the workspace is configured.
     const base = {
       rootDir: root,
       currentModel: "deepseek-v4-pro",
@@ -241,13 +241,17 @@ describe("refreshTabSystemPrompt — session MCP overlay", () => {
       toolset: { semantic: { enabled: false } },
     };
 
-    const off = { ...base, subagents: false };
+    ensureSessionDir("sess-sub-off");
+    patchSessionMeta("sess-sub-off", { subagents: false });
+    const off = { ...base, currentSession: "sess-sub-off" };
     refreshTabSystemPrompt(off);
     expect(off.system).not.toContain("spawn_subagent");
     expect(off.system).not.toContain("# Subagents");
 
-    // Same workspace, only the session's frozen flag differs.
-    const on = { ...base, subagents: true };
+    // Same workspace, only the session's enabled flag differs.
+    ensureSessionDir("sess-sub-on");
+    patchSessionMeta("sess-sub-on", { subagents: true });
+    const on = { ...base, currentSession: "sess-sub-on" };
     refreshTabSystemPrompt(on);
     expect(on.system).toContain("spawn_subagent({ task, tools })");
     expect(on.system).toContain("The task is the whole brief");

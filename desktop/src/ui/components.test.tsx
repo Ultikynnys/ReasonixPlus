@@ -1544,8 +1544,8 @@ describe("composer-menu-headers", () => {
     });
 
     it("keeps a single model pill on a session minted without the subagent tool", () => {
-      // The capability is frozen at chat creation, and one pill serves both models
-      // through its tabs, so the session has nothing else to offer.
+      // The session has subagents off, and one pill serves both models through its
+      // tabs, so the session has nothing else to offer.
       const { container } = render(<Composer {...makeComposerBaseProps()} />);
       expect(container.querySelectorAll(".model-pill:not(.effort-pill):not(.mode-pill)")).toHaveLength(
         1,

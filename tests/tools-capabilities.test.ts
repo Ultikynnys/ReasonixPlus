@@ -101,10 +101,10 @@ describe("install_skill", () => {
     expect(r.error).toMatch(/requires 'source'/);
   });
 
-  it("tells the model the skill waits for a new chat", async () => {
+  it("tells the model the skill is not enabled in this chat yet", async () => {
     const r = await call(s.reg, "install_skill", { source: skillSource("later") });
     expect(r.enabled_in_this_chat).toBe(false);
-    expect(r.note).toMatch(/chats created after this one/);
+    expect(r.note).toMatch(/enable the new skill in the chat panel/);
   });
 });
 
@@ -174,11 +174,11 @@ describe("install_plugin", () => {
     expect(cfg.mcpServers?.notfair).toMatchObject({ plugin: "notfair" });
   });
 
-  it("tells the model the plugin waits for a new chat", async () => {
+  it("tells the model the plugin is not enabled in this chat yet", async () => {
     writePluginTree(join(s.work, "plugin"));
     const r = await call(s.reg, "install_plugin", { source: join(s.work, "plugin") });
     expect(r.enabled_in_this_chat).toBe(false);
-    expect(r.note).toMatch(/the user chooses what each chat may use/);
+    expect(r.note).toMatch(/enable the new plugin in the chat panel/);
   });
 
   it("reports an invalid manifest instead of throwing", async () => {

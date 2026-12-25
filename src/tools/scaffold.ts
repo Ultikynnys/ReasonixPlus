@@ -11,14 +11,14 @@ import {
   type CapabilityChange,
   type CapabilityKind,
   type ServerRowOptions,
-  freezeNote,
+  capabilityInstallNote,
   notifyHost,
   serverRows,
 } from "./capability-rows.js";
 
 export interface ScaffoldToolsOptions extends ServerRowOptions {
-  /** Fired after a config write so a host refreshes its MCP projections. A host must not
-   *  bridge an install into the writing chat: the user alone decides a chat's set. */
+  /** Fired after a config write so a host refreshes its MCP projections. Installing
+   *  does not enable the server in the writing chat; the user toggles it there. */
   onCapabilitiesChanged?: (kind: CapabilityKind, change: CapabilityChange) => void;
 }
 
@@ -33,7 +33,7 @@ export function registerScaffoldTools(
   registry.register({
     name: "add_mcp_server",
     description:
-      'Register an MCP server in the user config (`mcp` array). A chat freezes its server set at start, so the server is usable in later chats where the user enables it. Use stdio for local commands, sse/streamable-http for remote. `from_catalog` (e.g. "filesystem", "github") fills command+args. Refuses name collisions.',
+      'Register an MCP server in the user config (`mcp` array). The server joins the inventory without being enabled in this chat; the user turns it on from the MCP tab. Use stdio for local commands, sse/streamable-http for remote. `from_catalog` (e.g. "filesystem", "github") fills command+args. Refuses name collisions.',
     parameters: {
       type: "object",
       properties: {
@@ -132,7 +132,7 @@ export function registerScaffoldTools(
         ...(specStr.note ? { install_note: specStr.note } : {}),
         config_path: configPath,
         enabled_in_this_chat: false,
-        note: freezeNote("mcp"),
+        note: capabilityInstallNote("mcp"),
       });
     },
   });

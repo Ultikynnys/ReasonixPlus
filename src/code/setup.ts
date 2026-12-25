@@ -71,17 +71,16 @@ export interface CodeToolsetOpts {
   getMcpSpecs?: () => McpServerSpec[];
   /** Tools a bridge refused or deferred, so list_mcp_bridges can name them. */
   getMcpToolSkips?: () => Array<{ server: string; name: string; reason: string }>;
-  /** Plugin slugs this SESSION froze at its start, so list_capabilities reports enablement
-   *  instead of the Settings default. */
+  /** Plugin slugs this session has enabled, so list_capabilities reports the session's
+   *  set instead of the Settings default. */
   getSessionPlugins?: () => readonly string[];
-  /** Standalone skill ids this SESSION froze at its start. */
+  /** Standalone skill ids this session has enabled. */
   getSessionSkills?: () => readonly string[];
   /** Fired after a capability tool rewrites a store, so the host refreshes the projections
-   *  that read it. A host never bridges an install into the writing chat: only the user
-   *  decides what a chat may use, at its creation. */
+   *  that read it. The chat panel owns per-session enablement toggles. */
   onCapabilitiesChanged?: (kind: CapabilityKind, change: CapabilityChange) => void;
-  /** Whether this SESSION was minted with `spawn_subagent`. The host reads it from the
-   *  session's frozen meta; omitted means no spawn tool is registered. */
+  /** Whether this session has `spawn_subagent`. The host reads it from session meta;
+   *  omitted means no spawn tool is registered. */
   subagentsEnabled?: boolean;
   /** Override the elevated-token probe (tests only). Defaults to isProcessElevated. */
   isElevated?: () => boolean;
@@ -92,9 +91,7 @@ export interface CodeToolset {
   tools: ToolRegistry;
   jobs: JobRegistry;
   registerRooted: (root: string) => void;
-  /** Session-boundary resync of the spawn tool. Call this only when the tab binds a
-   *  DIFFERENT session (whose frozen flag differs), never for a live settings flip:
-   *  changing the tool set mid-conversation invalidates the cached prompt prefix. */
+  /** Resync the spawn tool for a session binding or live capability toggle. */
   syncSubagentTools: (enabled: boolean) => void;
 }
 
