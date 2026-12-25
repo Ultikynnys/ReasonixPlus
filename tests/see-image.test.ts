@@ -46,6 +46,23 @@ describe("see_image", () => {
     expect(spec.function.description).toContain("say the pixels were not delivered");
   });
 
+  it("is hidden from and refused for a text-only model", async () => {
+    const tools = registry();
+    const names = (acceptsImages: boolean) =>
+      tools.specs({ acceptsImages }).map((spec) => spec.function.name);
+    expect(names(true)).toContain("see_image");
+    expect(names(false)).not.toContain("see_image");
+
+    const out = await tools.dispatch("see_image", JSON.stringify({ path: "shot.png" }), {
+      acceptsImages: false,
+      model: "glm-5.3",
+    });
+    expect(typeof out).toBe("string");
+    expect(out).toContain("glm-5.3");
+    expect(out).toContain("cannot receive images");
+    expect(out).toContain("No image pixels were delivered");
+  });
+
   it("counts multiple attached images", async () => {
     const out = await registry().dispatch("see_image", "{}", {
       images: [DATA_URL, DATA_URL],

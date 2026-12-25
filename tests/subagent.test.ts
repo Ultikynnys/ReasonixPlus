@@ -20,6 +20,7 @@ import {
 import { estimateRequestTokens } from "../src/tokenizer.js";
 import { ToolRegistry } from "../src/tools.js";
 import { registerPlanTool } from "../src/tools/plan.js";
+import { registerSeeImageTool } from "../src/tools/see-image.js";
 import {
   NEVER_INHERITED_TOOLS,
   SUBAGENT_BASE_SYSTEM,
@@ -393,6 +394,22 @@ describe("registerSubagentTool", () => {
     expect(childTools).toContain("harmless");
     expect(childTools).not.toContain("spawn_subagent");
     expect(childTools).not.toContain("submit_plan");
+  });
+
+  it("hides see_image from a child whose model the capability predicate marks text-only", async () => {
+    const parent = new ToolRegistry();
+    registerSeeImageTool(parent);
+    const { client, captured } = makeFakeClient([{ content: "done" }]);
+    registerSubagentTool(parent, {
+      client,
+      defaultModel: "deepseek-v4-flash",
+      acceptsImages: () => false,
+    });
+
+    await parent.dispatch("spawn_subagent", JSON.stringify({ task: "go" }));
+
+    const names = captured[0]?.tools?.map((spec) => spec.function.name) ?? [];
+    expect(names).not.toContain("see_image");
   });
 
   it("runs the child on the resolved model instead of a subagent-specific constant", async () => {

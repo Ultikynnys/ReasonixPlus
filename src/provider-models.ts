@@ -32,15 +32,17 @@ export function isCatalogProvider(value: string): value is CatalogProvider {
 export interface ProviderCatalog {
   provider: CatalogProvider;
   models: string[];
-  /** Ids whose declared `discovery.visionField` lists `image`, so a catalog the JSON
-   *  cannot enumerate still grants the vision affordance. */
+  /** Ids whose declared `discovery.visionField` lists `image`. */
   visionModels: string[];
+  /** Ids whose declared `discovery.visionField` exists and omits `image`. */
+  textOnlyModels: string[];
   source: "live" | "cache" | "fallback";
   error?: string;
 }
 interface CacheEntry {
   models: string[];
   visionModels?: string[];
+  textOnlyModels?: string[];
   checkedAt: number;
 }
 const pending = new Map<string, Promise<ProviderCatalog>>();
@@ -53,6 +55,9 @@ function validCache(value: unknown): value is CacheEntry {
       (entry.visionModels === undefined ||
         (Array.isArray(entry.visionModels) &&
           entry.visionModels.every((id) => typeof id === "string"))) &&
+      (entry.textOnlyModels === undefined ||
+        (Array.isArray(entry.textOnlyModels) &&
+          entry.textOnlyModels.every((id) => typeof id === "string"))) &&
       typeof entry.checkedAt === "number",
   );
 }
@@ -109,29 +114,26 @@ function recordServedWindows(
   }
 }
 
-/** Ids whose declared modality field lists `image`. Empty when the provider declares
- *  no field, which leaves the JSON vision rules as the only evidence. */
-function visionIdsOf(
+/** Splits the declared modality field into ids that list `image` and ids whose
+ *  modality list explicitly omits it. Empty both when the provider declares no
+ *  field, leaving the JSON capability rules as the only evidence. */
+function modalityIdsOf(
   entries: readonly unknown[],
   idField: string,
   visionField: string | null,
-): string[] {
-  if (!visionField) return [];
-  const ids = new Set<string>();
+): { visionModels: string[]; textOnlyModels: string[] } {
+  if (!visionField) return { visionModels: [], textOnlyModels: [] };
+  const vision = new Set<string>();
+  const textOnly = new Set<string>();
   for (const entry of entries) {
     const model = entry as Record<string, unknown> | null;
     const id = model?.[idField];
     const modalities = fieldAt(model, visionField);
-    if (
-      typeof id === "string" &&
-      id.trim() &&
-      Array.isArray(modalities) &&
-      modalities.includes("image")
-    ) {
-      ids.add(id.trim());
-    }
+    if (typeof id !== "string" || !id.trim() || !Array.isArray(modalities)) continue;
+    if (modalities.includes("image")) vision.add(id.trim());
+    else textOnly.add(id.trim());
   }
-  return [...ids];
+  return { visionModels: [...vision], textOnlyModels: [...textOnly] };
 }
 
 export async function fetchProviderModels(options: {
@@ -157,6 +159,7 @@ export async function fetchProviderModels(options: {
       models: cached.models,
       source: "cache",
       visionModels: cached.visionModels ?? [],
+      textOnlyModels: cached.textOnlyModels ?? [],
     };
   }
   const pendingKey = `${path}:${scope}`;
@@ -194,17 +197,23 @@ export async function fetchProviderModels(options: {
       ]
         .filter((id) => !excluded.has(id))
         .sort();
-      const visionModels = visionIdsOf(entries, idField, spec?.discovery.visionField ?? null)
-        .filter((id) => !excluded.has(id))
-        .sort();
+      const modalities = modalityIdsOf(entries, idField, spec?.discovery.visionField ?? null);
+      const visionModels = modalities.visionModels.filter((id) => !excluded.has(id)).sort();
+      const textOnlyModels = modalities.textOnlyModels.filter((id) => !excluded.has(id)).sort();
       recordServedWindows(spec, entries, idField, options.homeDir);
-      writeJsonFileSilently(path, { models, visionModels, checkedAt: Date.now() });
-      return { provider, models, visionModels, source: "live" };
+      writeJsonFileSilently(path, {
+        models,
+        visionModels,
+        textOnlyModels,
+        checkedAt: Date.now(),
+      });
+      return { provider, models, visionModels, textOnlyModels, source: "live" };
     } catch (error) {
       return {
         provider,
         models: cached?.models ?? [...options.fallback],
         visionModels: cached?.visionModels ?? [],
+        textOnlyModels: cached?.textOnlyModels ?? [],
         source: cached ? "cache" : "fallback",
         error: error instanceof Error ? error.message : "Model discovery failed",
       };

@@ -367,9 +367,11 @@ import {
   type ProviderUsageView,
   SEARCH_ENGINE_SPECS,
   type SearchSettingsMap,
+  catalogVisionModelIds as catalogVisionIds,
   codexUsageView,
   experientialUsageView,
   mimoUsageView,
+  modelImageEvidenceFromCatalogs,
   ollamaUsageView,
   opencodeUsageView,
   openrouterKeyView,
@@ -481,6 +483,7 @@ import {
   showPayloadContextLength,
   showPayloadParameters,
   showPayloadThinking,
+  textOnlyModelsFor,
   verdictFor,
   visionModelsFor,
 } from "../../ollama-model-map.js";
@@ -2430,6 +2433,8 @@ export interface OllamaCatalogSnapshot {
   models: string[];
   /** Subset of `models` confirmed vision-capable (raw ids, e.g. `llava`). */
   visionModels?: string[];
+  /** Subset of `models` confirmed text-only by the same probe. */
+  textOnlyModels?: string[];
   plan?: string;
   hiddenCount?: number;
   error?: string;
@@ -2443,13 +2448,18 @@ const OLLAMA_CATALOG_TTL_MS = 60_000;
 let ollamaCatalogCache: OllamaCatalogSnapshot | null = null;
 let ollamaCatalogInflight: Promise<OllamaCatalogSnapshot> | null = null;
 
-/** Prefixed vision set (`ollama/<id>`) built from the last fetched catalog.
- *  Empty set when the catalog is unavailable — image capability then falls
- *  back to the static allowlist (no Ollama model is treated as vision). */
+/** Prefixed vision set (`ollama/<id>`) built from the last fetched catalog. */
 export function ollamaVisionModelIds(): ReadonlySet<string> {
   const snap = ollamaCatalogCache;
   if (!snap?.visionModels) return new Set();
   return new Set(snap.visionModels.map((id) => `ollama/${id}`));
+}
+
+/** Prefixed text-only set (`ollama/<id>`) confirmed by the runtime probe. */
+export function ollamaTextOnlyModelIds(): ReadonlySet<string> {
+  const snap = ollamaCatalogCache;
+  if (!snap?.textOnlyModels) return new Set();
+  return new Set(snap.textOnlyModels.map((id) => `ollama/${id}`));
 }
 
 /** Test-only: reset the module-level catalog cache between tests. */
@@ -2458,6 +2468,10 @@ export function resetOllamaCatalogCacheForTest(): void {
   ollamaCatalogInflight = null;
 }
 
+/** Set by desktopCommand once tabs exist; reconciles vision-only tools against
+ *  fresh catalog/probe evidence. */
+let syncVisionToolsAcrossTabs = () => {};
+
 /** Broadcast the current catalog to every tab — emitted without a tabId so the
  *  frontend routes it into app-global state (all tabs share one list). */
 function emitOllamaCatalog(snap: OllamaCatalogSnapshot): void {
@@ -2465,15 +2479,18 @@ function emitOllamaCatalog(snap: OllamaCatalogSnapshot): void {
     type: "$ollama_models",
     models: snap.models,
     ...(snap.visionModels !== undefined ? { visionModels: snap.visionModels } : {}),
+    ...(snap.textOnlyModels !== undefined ? { textOnlyModels: snap.textOnlyModels } : {}),
     ...(snap.error !== undefined ? { error: snap.error } : {}),
     ...(snap.plan !== undefined ? { plan: snap.plan } : {}),
     ...(snap.hiddenCount !== undefined ? { hiddenCount: snap.hiddenCount } : {}),
   });
+  syncVisionToolsAcrossTabs();
 }
 
 function emitOpencodeCatalog(snap: {
   models: string[];
   visionModels?: string[];
+  textOnlyModels?: string[];
   credentialed?: boolean;
   error?: string;
   freeTier?: FreeTierStatus;
@@ -2482,10 +2499,12 @@ function emitOpencodeCatalog(snap: {
     type: "$opencode_models",
     models: snap.models,
     ...(snap.visionModels !== undefined ? { visionModels: snap.visionModels } : {}),
+    ...(snap.textOnlyModels !== undefined ? { textOnlyModels: snap.textOnlyModels } : {}),
     ...(snap.credentialed !== undefined ? { credentialed: snap.credentialed } : {}),
     ...(snap.error !== undefined ? { error: snap.error } : {}),
     ...(snap.freeTier !== undefined ? { freeTier: snap.freeTier } : {}),
   });
+  syncVisionToolsAcrossTabs();
 }
 
 const providerCatalogs: Partial<Record<CatalogProvider, ProviderCatalog>> = {};
@@ -2513,6 +2532,7 @@ async function refreshProviderCatalogs(force = false, provider?: string): Promis
               provider: catalogId,
               models: [...spec.models],
               visionModels: [],
+              textOnlyModels: [],
               source: "fallback" as const,
               error: "No endpoint configured",
             };
@@ -2522,20 +2542,29 @@ async function refreshProviderCatalogs(force = false, provider?: string): Promis
 }
 let publishProviderCatalogs = () => {};
 
-/** Ids the published discovery catalogs declared image-capable. Capability belongs to
- *  a model name, so every catalog's evidence is unioned. */
+/** Latest OpenCode sync: its catalog ids resolve bare owners, and its text-only
+ *  evidence feeds the image gate. */
+let opencodeCatalogModels: readonly string[] = [];
+let opencodeTextOnlyModels: ReadonlySet<string> = new Set();
+
+/** Ids the published discovery catalogs declared image-capable. */
 export function catalogVisionModelIds(): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const catalog of Object.values(providerCatalogs)) {
-    for (const id of catalog?.visionModels ?? []) ids.add(id);
-  }
-  return ids;
+  return catalogVisionIds(providerCatalogs);
 }
 
-/** The two image gates read one verdict: declared rules, the Ollama probe, and the
- *  adopted discovery catalogs. */
+/** The image gate: modern models are assumed vision-capable, refusing only ids a
+ *  provider declaration, published modality field, or runtime probe marked text-only. */
 export function modelAcceptsImageAttachments(model: string): boolean {
-  return modelAcceptsImages(model, ollamaVisionModelIds(), undefined, catalogVisionModelIds());
+  return modelAcceptsImages(
+    model,
+    modelImageEvidenceFromCatalogs({
+      providerCatalogs,
+      opencodeModels: opencodeCatalogModels,
+      opencodeTextOnly: opencodeTextOnlyModels,
+      ollamaVision: ollamaVisionModelIds(),
+      ollamaTextOnly: ollamaTextOnlyModelIds(),
+    }),
+  );
 }
 
 /** Fetch the repo history for the Settings changelog page. Broadcast tabId-less
@@ -2619,6 +2648,8 @@ export async function refreshOpencodeModels(force = false, tab?: Tab): Promise<v
   const freeTier = await freeTierStatus();
   try {
     const snap = await fetchOpencodeModels({ force, credentialed });
+    opencodeCatalogModels = snap.models;
+    opencodeTextOnlyModels = new Set(snap.textOnlyModels);
     emitOpencodeCatalog({ ...snap, credentialed, freeTier });
     if (tab && snap.error) {
       emit({ type: "$error", message: `OpenCode model sync warning: ${snap.error}` }, tab.id);
@@ -2641,6 +2672,7 @@ function ollamaFallbackSnapshot(endpointKey: string, error: string): OllamaCatal
   return {
     models: fallback.models,
     visionModels: fallback.visionModels,
+    textOnlyModels: fallback.textOnlyModels,
     plan: fallback.plan,
     hiddenCount: fallback.hiddenCount,
     error,
@@ -2749,18 +2781,25 @@ async function fetchOllamaCatalog(tab?: Tab): Promise<OllamaCatalogSnapshot> {
     // Keyless local daemons have no scope — the set still lives on the
     // snapshot so the UI can enable image upload for vision models.
     const vision = new Set<string>();
+    const textOnly = new Set<string>();
     if (visible.length > 0) {
       const visionPath = ollamaVerdictsPath();
       const visionStore = loadOllamaVerdicts(visionPath);
       const visionScope = plan && apiKey ? scopeKeyFor(base, apiKey) : undefined;
-      const cached = visionScope
+      const cachedVision = visionScope
         ? visionModelsFor(visible, visionStore, plan!, visionScope, Date.now())
         : new Set<string>();
-      const toProbe = visible.filter((m) => !cached.has(m));
+      const cachedTextOnly = visionScope
+        ? textOnlyModelsFor(visible, visionStore, plan!, visionScope, Date.now())
+        : new Set<string>();
+      for (const m of cachedVision) vision.add(m);
+      for (const m of cachedTextOnly) textOnly.add(m);
+      const toProbe = visible.filter((m) => !vision.has(m) && !textOnly.has(m));
       let visionPersisted = false;
       for (const m of toProbe) {
         const info = await fetchOllamaShowInfo(base, m, apiKey ?? "");
         if (info?.vision === true) vision.add(m);
+        else if (info?.vision === false) textOnly.add(m);
         if (info !== undefined && visionScope && plan) {
           // Re-read the cached entry if present so we don't clobber a tier
           // verdict that a concurrent pass wrote; then stamp vision + window.
@@ -2779,7 +2818,6 @@ async function fetchOllamaCatalog(tab?: Tab): Promise<OllamaCatalogSnapshot> {
           visionPersisted = true;
         }
       }
-      for (const m of cached) vision.add(m);
       if (visionPersisted) {
         try {
           saveOllamaVerdicts(visionStore, visionPath);
@@ -2787,11 +2825,16 @@ async function fetchOllamaCatalog(tab?: Tab): Promise<OllamaCatalogSnapshot> {
           diag("ollama.vision.save_failed", { message: messageOf(err) }, "warn");
         }
       }
-      diag("ollama.vision.done", { total: visible.length, vision: vision.size });
+      diag("ollama.vision.done", {
+        total: visible.length,
+        vision: vision.size,
+        textOnly: textOnly.size,
+      });
     }
     const snapshot: OllamaCatalogSnapshot = {
       models: visible,
       visionModels: vision.size > 0 ? [...vision].sort() : undefined,
+      textOnlyModels: textOnly.size > 0 ? [...textOnly].sort() : undefined,
       plan,
       hiddenCount: gated.size > 0 ? gated.size : undefined,
       fetchedAt: Date.now(),
@@ -2801,6 +2844,7 @@ async function fetchOllamaCatalog(tab?: Tab): Promise<OllamaCatalogSnapshot> {
       saveOllamaModelsCache(endpointKey, {
         models: snapshot.models,
         visionModels: snapshot.visionModels,
+        textOnlyModels: snapshot.textOnlyModels,
         plan: snapshot.plan,
         hiddenCount: snapshot.hiddenCount,
         fetchedAt: snapshot.fetchedAt,
@@ -2838,6 +2882,7 @@ export async function refreshOllamaModels(
       ollamaCatalogCache = {
         models: diskCache.models,
         visionModels: diskCache.visionModels,
+        textOnlyModels: diskCache.textOnlyModels,
         plan: diskCache.plan,
         hiddenCount: diskCache.hiddenCount,
         fetchedAt: diskCache.fetchedAt,
@@ -6584,6 +6629,12 @@ function applyTabWindow(tab: Tab, value: number | null): void {
   if (tokens === null) forgetModelWindow(tab.currentModel);
   else recordModelWindow(tab.currentModel, tokens);
 }
+function syncVisionToolsForTab(tab: Tab): void {
+  const prefix = tab.runtime?.loop.prefix;
+  if (!prefix || !tab.toolset) return;
+  tab.toolset.syncVisionTools(prefix, tab.currentModel);
+}
+
 function buildRuntimeFor(tab: Tab): RuntimeState {
   if (!tab.toolset) throw new Error("buildRuntimeFor called before initTabToolset finished");
   const toolset = tab.toolset;
@@ -6619,7 +6670,10 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
     model: tab.currentModel,
     sessionId: tab.currentSession ?? undefined,
   });
-  const prefix = new ImmutablePrefix({ system: tab.system, toolSpecs: toolset.tools.specs() });
+  const prefix = new ImmutablePrefix({
+    system: tab.system,
+    toolSpecs: toolset.specsFor(tab.currentModel),
+  });
   const reasoningEffort = tab.currentReasoningEffort;
   // Ollama tabs calibrate the context window against the server's real value
   // when one has been learned from /api/show (verdict store); the user
@@ -6630,6 +6684,7 @@ function buildRuntimeFor(tab: Tab): RuntimeState {
     prefix,
     tools: toolset.tools,
     model: tab.currentModel,
+    acceptsImages: toolset.acceptsImages,
     ctxMaxOverride,
     session: tab.currentSession,
     // Turn ordinals are session-wide identity: a model switch rebuilds the
@@ -6776,6 +6831,7 @@ async function runAdversarialReview(
       parentTurn: ctx.turn,
       parentSignal: ctx.signal,
       inherited: subagentLoopOptionsFor(runtime.loop, tab),
+      acceptsImages: tab.toolset?.acceptsImages ?? modelAcceptsImageAttachments,
     });
   } catch (err) {
     const message = messageOf(err);
@@ -7260,7 +7316,13 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   // that workspace rather than only the one that wrote the plan.
   workspaceTabs = (workspaceDir) => tabsInWorkspace(workspaceDir);
   publishProviderCatalogs = () => {
-    for (const tab of tabs.values()) emitSettings(tab);
+    for (const tab of tabs.values()) {
+      syncVisionToolsForTab(tab);
+      emitSettings(tab);
+    }
+  };
+  syncVisionToolsAcrossTabs = () => {
+    for (const tab of tabs.values()) syncVisionToolsForTab(tab);
   };
   const tabContext = new AsyncLocalStorage<string>();
   // Daemon-scoped shared MCP clients for browser servers — one Playwright
@@ -9207,6 +9269,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       getSessionPlugins: () => readSessionCapabilities(tab).plugins,
       getSessionSkills: () => readSessionCapabilities(tab).skills,
       onCapabilitiesChanged: (kind, change) => refreshAfterCapabilityWrite(tab, kind, change),
+      acceptsImages: modelAcceptsImageAttachments,
       subagentsEnabled: readSessionCapabilities(tab).subagents,
       onJobsChanged: () => emitJobs(),
       onRulesChanged: () => emitSettingsToAllTabs(),

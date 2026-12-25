@@ -82,6 +82,7 @@ export function registerSeeImageTool(
     name: "see_image",
     description: DESCRIPTION,
     readOnly: true,
+    requiresVision: true,
     parameters: {
       type: "object",
       properties: {

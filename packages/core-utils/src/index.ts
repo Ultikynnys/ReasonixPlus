@@ -111,10 +111,13 @@ export {
   PROVIDER_MODEL_PRECEDENCE,
   SUPPORTED_OFFICIAL_MODELS,
   ZAI_MODELS,
+  catalogVisionModelIds,
   modelAcceptsAudioVideo,
   modelAcceptsImages,
+  modelConfirmsImages,
   modelDisplayLabel,
   modelDisplayName,
+  modelImageEvidenceFromCatalogs,
   modelOwnerProvider,
   modelProviderTag,
   modelWireName,
@@ -123,7 +126,13 @@ export {
   qualifyModelRef,
   stripProviderQualifier,
 } from "./models.js";
-export type { ModelOwnerHints, ParsedModelRef } from "./models.js";
+export type {
+  ModelImageEvidence,
+  ModelImageEvidenceSources,
+  ModelOwnerHints,
+  ParsedModelRef,
+  ProviderImageCatalog,
+} from "./models.js";
 export {
   PLAN_INTERACTIVE_TOOL_NAMES,
   PLAN_TOOL_NAMES,

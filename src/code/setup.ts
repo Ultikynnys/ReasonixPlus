@@ -1,3 +1,4 @@
+import { modelAcceptsImages } from "@reasonix/core-utils";
 import type { DeepSeekClient } from "../client.js";
 import {
   type EditMode,
@@ -16,6 +17,7 @@ import {
   searchEnabled,
 } from "../config.js";
 import type { McpServerSpec } from "../mcp/spec.js";
+import type { ImmutablePrefix } from "../memory/runtime.js";
 import { createModelClient } from "../model-client.js";
 import { hasOpenAIOAuthSession } from "../oauth.js";
 import { ToolRegistry } from "../tools.js";
@@ -41,6 +43,7 @@ import {
 import { registerTodoTool } from "../tools/todo.js";
 import { registerWaitTool } from "../tools/wait.js";
 import { registerWebTools } from "../tools/web.js";
+import type { ToolSpec } from "../types.js";
 
 export interface CodeToolsetOpts {
   rootDir: string;
@@ -66,6 +69,10 @@ export interface CodeToolsetOpts {
    *  caps, tool hooks), read at spawn time for the same reason: a mid-session change
    *  applies to the next child without a rebuild. */
   subagentLoopOptions?: () => SubagentLoopOptions | undefined;
+  /** Whether a model accepts images: the one predicate shared by see_image
+   *  visibility, its dispatch gate, and subagent loops. Defaults to the
+   *  declared-capability check. */
+  acceptsImages?: (model: string) => boolean;
   /** Live effective MCP specs (config + session overlay) for list_mcp_bridges, so
    *  the tool reports the session's toggle state rather than the config default. */
   getMcpSpecs?: () => McpServerSpec[];
@@ -93,6 +100,16 @@ export interface CodeToolset {
   registerRooted: (root: string) => void;
   /** Resync the spawn tool for a session binding or live capability toggle. */
   syncSubagentTools: (enabled: boolean) => void;
+  /** Image capability predicate configured for this toolset. */
+  acceptsImages: (model: string) => boolean;
+  /** Advertised tool specs for a model: hides tools the model cannot use. */
+  specsFor: (model: string) => ToolSpec[];
+  /** Reconcile vision-only tool visibility in a live prefix after catalog or
+   *  probe evidence changes; no-op when visibility already matches. */
+  syncVisionTools: (
+    prefix: Pick<ImmutablePrefix, "toolSpecs" | "addTool" | "removeTool">,
+    model: string,
+  ) => void;
 }
 
 /** Mirror `editMode === "read-only"` into the registry's dispatch gate - keeps a single source of truth (the persisted EditMode) for the read-only mode. */
@@ -105,6 +122,19 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
   const tools = new ToolRegistry({ rateLimit: loadToolRateLimit() });
   applyPlanMode(tools, loadEditMode(opts.configPath));
   const jobs = new JobRegistry();
+  const acceptsImages = opts.acceptsImages ?? modelAcceptsImages;
+  const syncVisionTools = (
+    prefix: Pick<ImmutablePrefix, "toolSpecs" | "addTool" | "removeTool">,
+    model: string,
+  ): void => {
+    const visible = acceptsImages(model);
+    for (const spec of tools.visionSpecs()) {
+      const name = spec.function.name;
+      const has = prefix.toolSpecs.some((current) => current.function.name === name);
+      if (visible && !has) prefix.addTool(spec);
+      else if (!visible && has) prefix.removeTool(name);
+    }
+  };
 
   const outlineThresholdBytes = loadFilesystemOutlineThresholdBytes();
   const registerRooted = (root: string): void => {
@@ -150,9 +180,9 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
   registerChoiceTool(tools);
   registerTodoTool(tools);
   registerWaitTool(tools);
-  // Keep the handler stable for the tab's lifetime. A model switch can happen
-  // after a model has emitted a see_image call but before dispatch starts, so
-  // capability changes must never unregister an in-flight call's target.
+  // Keep the handler stable for the tab's lifetime: visibility is filtered per
+  // model by specsFor and the loop's dispatch gate refuses text-only models, so a
+  // switch after a see_image call was emitted still resolves the in-flight target.
   registerSeeImageTool(tools, { rootDir: opts.rootDir });
   // One options object feeds both capability modules: they read the same config, the same
   // live specs and the same host callback, and must never disagree about them.
@@ -204,6 +234,7 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
       defaultModel: opts.subagentModel,
       effort: opts.subagentEffort,
       inherited: opts.subagentLoopOptions,
+      acceptsImages,
       // Late-bound: the TUI's `useSubagent` writes the live callback into
       // SHARED_SUBAGENT_SINK after mount. Until then `.current` is null
       // and the events are silently dropped — that's fine for non-TUI callers.
@@ -218,5 +249,8 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
     jobs,
     registerRooted,
     syncSubagentTools: registerSpawnTool,
+    acceptsImages,
+    specsFor: (model) => tools.specs({ acceptsImages: acceptsImages(model) }),
+    syncVisionTools,
   };
 }

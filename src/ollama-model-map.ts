@@ -359,3 +359,20 @@ export function visionModelsFor(
   }
   return out;
 }
+
+/** Models whose cached verdict explicitly marks them text-only. */
+export function textOnlyModelsFor(
+  models: readonly string[],
+  store: OllamaVerdictStore,
+  plan: string,
+  scope: string,
+  now: number,
+  ttlMs: number = OLLAMA_VERDICT_TTL_MS,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const model of models) {
+    const entry = verdictFor(store, plan, scope, model, now, ttlMs);
+    if (entry?.vision === false) out.add(model);
+  }
+  return out;
+}

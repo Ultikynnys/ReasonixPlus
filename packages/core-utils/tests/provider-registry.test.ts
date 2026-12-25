@@ -8,6 +8,7 @@ import {
   SUPPORTED_OFFICIAL_MODELS,
   ZAI_MODELS,
   modelAcceptsImages,
+  modelConfirmsImages,
   stripProviderQualifier,
 } from "../src/models.js";
 import {
@@ -458,10 +459,13 @@ describe("vision rules", () => {
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:cloud")).toBe(true);
   });
 
-  it("matches declared patterns and rejects unknown ids", () => {
+  it("assumes unknown ids are capable and refuses declared text-only ids", () => {
     expect(modelAcceptsImages("gpt-6-luna")).toBe(true);
     expect(modelAcceptsImages("glm-4.6v")).toBe(true);
-    expect(modelAcceptsImages("some-unlisted-model")).toBe(false);
+    expect(modelAcceptsImages("some-unlisted-model")).toBe(true);
+    expect(modelAcceptsImages("glm-5.3")).toBe(false);
+    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(false);
+    expect(modelConfirmsImages("some-unlisted-model")).toBe(false);
   });
 });
 
@@ -550,11 +554,13 @@ describe("declared dispatches", () => {
     expect(refreshable.map((spec) => spec.providerId)).toEqual(["opencode"]);
   });
 
-  it("replaces a refreshable catalog instead of merging it", () => {
+  it("replaces a refreshable vision catalog instead of merging it", () => {
     // `mimo-v2.5-free` is in the static OpenCode vision catalog.
-    expect(modelAcceptsImages("mimo-v2.5-free")).toBe(true);
-    expect(modelAcceptsImages("mimo-v2.5-free", null, new Set())).toBe(false);
-    expect(modelAcceptsImages("mimo-v2.5-free", null, new Set(["mimo-v2.5-free"]))).toBe(true);
+    expect(modelConfirmsImages("mimo-v2.5-free")).toBe(true);
+    expect(modelConfirmsImages("mimo-v2.5-free", null, new Set())).toBe(false);
+    expect(
+      modelConfirmsImages("mimo-v2.5-free", null, new Set(["mimo-v2.5-free"])),
+    ).toBe(true);
   });
 
   it("declares a picker group only when it differs from the provider id", () => {

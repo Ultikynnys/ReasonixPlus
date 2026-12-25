@@ -393,7 +393,13 @@ Objects:
 | `client` | `auth`, `transport`, `allowMissingKey` | Per-request credentials and wire format |
 | `wire` | `format`, `path`, `apiKeyHeader`, `stampMessageIds`, `streamOptions`, `storeFlag`, `maxTokensField`, `parallelToolCalls`, `promptCacheKey`, `toolStream`, `thinking`, `reasoningEffort` | Request shape: `format` is `chat-completions` (default), `ollama-native`, or `gemini-interactions`; `path` replaces the `/chat/completions` suffix; `apiKeyHeader` replaces `Authorization: Bearer` |
 | `strings` | map of strings | Provider-named UI copy, keys listed under Provider copy |
-| `vision` | `models`, `patterns`, `predicate`, `fromProvider`, `stripSchemeAndTag`, `refreshable` | Id list, regexes, inherited catalog, or a catalog a sync may replace |
+| `vision` | `models`, `patterns`, `textOnlyModels`, `textOnlyPatterns`, `predicate`, `fromProvider`, `stripSchemeAndTag`, `refreshable` | Positive evidence for the vision badge and the explicit text-only blacklist |
+
+Image capability is the default: `modelAcceptsImages` refuses an id only when the
+owning provider's `textOnlyModels`/`textOnlyPatterns`, a catalog modality field,
+or an Ollama probe explicitly marks it text-only. `vision.models` and
+`vision.patterns` are positive evidence for the picker's vision badge
+(`modelConfirmsImages`), not an allow-list gate.
 
 Values are validated at load: an unknown strategy, a malformed URL table, a bad
 regex, or a duplicate id throws with the offending file name in the message.

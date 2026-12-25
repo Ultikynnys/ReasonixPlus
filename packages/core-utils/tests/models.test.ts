@@ -9,10 +9,13 @@ import {
   OPENCODE_MODELS,
   SUPPORTED_OFFICIAL_MODELS,
   ZAI_MODELS,
+  catalogVisionModelIds,
   modelAcceptsAudioVideo,
   modelAcceptsImages,
+  modelConfirmsImages,
   modelDisplayLabel,
   modelDisplayName,
+  modelImageEvidenceFromCatalogs,
   modelOwnerProvider,
   modelProviderTag,
   modelWireName,
@@ -56,15 +59,25 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("gpt-5.6-luna")).toBe(true);
   });
 
-  it("accepts Ollama-hosted DeepSeek V4.1 Flash copies regardless of the runtime probe", () => {
+  it("assumes Ollama models are image-capable unless a rule or probe says text-only", () => {
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash")).toBe(true);
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:cloud")).toBe(true);
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:q4_K_M")).toBe(true);
-    // Probe-set membership still applies to non-DeepSeek ids.
-    expect(modelAcceptsImages("ollama/llava", new Set(["ollama/llava"]))).toBe(true);
-    // The static override never marks a text-only model vision.
+    expect(modelAcceptsImages("ollama/llava")).toBe(true);
+    expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(true);
+    // The inherited DeepSeek rule still names this build text-only, unless the
+    // runtime probe proves the hosted copy differs.
     expect(modelAcceptsImages("ollama/deepseek-v4-pro")).toBe(false);
-    expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(false);
+    expect(
+      modelAcceptsImages("ollama/deepseek-v4-pro", {
+        ollamaVision: new Set(["ollama/deepseek-v4-pro"]),
+      }),
+    ).toBe(true);
+    expect(
+      modelAcceptsImages("ollama/llama3.1:latest", {
+        ollamaTextOnly: new Set(["ollama/llama3.1:latest"]),
+      }),
+    ).toBe(false);
   });
 
   it("accepts DeepSeek, Z.AI, and OpenCode vision models", () => {
@@ -105,38 +118,110 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("gemini-2.5-pro")).toBe(true);
   });
 
-  it("rejects text-only DeepSeek, Ollama, and unknown ids", () => {
+  it("refuses explicitly text-only ids and assumes unknown models are capable", () => {
     expect(modelAcceptsImages("deepseek-v4-pro")).toBe(false);
-    expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(false);
-    expect(modelAcceptsImages("made-up")).toBe(false);
+    expect(modelAcceptsImages("deepseek-chat")).toBe(false);
+    expect(modelAcceptsImages("glm-5.3")).toBe(false);
+    expect(modelAcceptsImages("big-pickle")).toBe(false);
+    expect(modelAcceptsImages("made-up")).toBe(true);
   });
 
-  it("rejects null / undefined", () => {
+  it("rejects null / undefined / blank ids and trims surrounding whitespace", () => {
     expect(modelAcceptsImages(null)).toBe(false);
     expect(modelAcceptsImages(undefined)).toBe(false);
+    expect(modelAcceptsImages("")).toBe(false);
+    expect(modelAcceptsImages("   ")).toBe(false);
+    expect(modelAcceptsImages(" glm-5.3 ")).toBe(false);
+    expect(modelAcceptsImages(" deepseek-v4-flash ")).toBe(true);
+    expect(modelConfirmsImages(" ")).toBe(false);
+    expect(modelConfirmsImages(" gpt-5.6-sol ")).toBe(true);
   });
 
-  it("accepts an Ollama model confirmed vision-capable", () => {
+  it("builds one evidence object from provider catalogs, OpenCode, and Ollama probes", () => {
+    const evidence = modelImageEvidenceFromCatalogs({
+      providerCatalogs: {
+        synthetic: {
+          models: [
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "hf:zai-org/GLM-4.7-Flash",
+          ],
+          visionModels: ["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+          textOnlyModels: ["hf:zai-org/GLM-4.7-Flash"],
+        },
+      },
+      opencodeModels: ["dynamic-free"],
+      opencodeTextOnly: new Set(["big-pickle"]),
+      ollamaVision: new Set(["ollama/llava"]),
+      ollamaTextOnly: new Set(["ollama/llama3.1:latest"]),
+    });
+
+    expect(evidence.ownerHints?.synthetic).toContain("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214");
+    expect(evidence.textOnlyByProvider?.synthetic?.has("hf:zai-org/GLM-4.7-Flash")).toBe(true);
+    expect(evidence.ownerHints?.opencode).toEqual(["dynamic-free", "big-pickle"]);
+    expect(evidence.textOnlyByProvider?.opencode?.has("big-pickle")).toBe(true);
+    expect(evidence.ollamaVision?.has("ollama/llava")).toBe(true);
+    expect(evidence.ollamaTextOnly?.has("ollama/llama3.1:latest")).toBe(true);
+    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash", evidence)).toBe(false);
+    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence)).toBe(true);
+
+    const textOnlyOnly = modelImageEvidenceFromCatalogs({
+      providerCatalogs: { synthetic: { textOnlyModels: ["synthetic-text-only"] } },
+      opencodeTextOnly: new Set(["opencode-text-only"]),
+    });
+    expect(modelAcceptsImages("synthetic-text-only", textOnlyOnly)).toBe(false);
+    expect(modelAcceptsImages("opencode-text-only", textOnlyOnly)).toBe(false);
+
+    const visionIds = catalogVisionModelIds({
+      synthetic: { visionModels: ["one"] },
+      openrouter: { visionModels: ["two", "one"] },
+    });
+    expect([...visionIds]).toEqual(["one", "two"]);
+  });
+
+  it("confirms an Ollama model only when the probe or family rule says so", () => {
     const vision = new Set(["ollama/llava", "ollama/qwen2.5-vl"]);
-    expect(modelAcceptsImages("ollama/llava", vision)).toBe(true);
-    expect(modelAcceptsImages("ollama/qwen2.5-vl", vision)).toBe(true);
+    expect(modelConfirmsImages("ollama/llava", vision)).toBe(true);
+    expect(modelConfirmsImages("ollama/qwen2.5-vl", vision)).toBe(true);
+    expect(modelConfirmsImages("ollama/llava")).toBe(false);
+    expect(modelConfirmsImages("ollama/deepseek-v4.1-flash")).toBe(true);
   });
 
-  it("rejects an Ollama model not in the vision set", () => {
-    const vision = new Set(["ollama/llava"]);
-    expect(modelAcceptsImages("ollama/llama3.1:latest", vision)).toBe(false);
+  it("does not confirm an unknown Ollama model, though the gate accepts it", () => {
+    expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(true);
+    expect(modelConfirmsImages("ollama/llama3.1:latest")).toBe(false);
+    expect(modelAcceptsImages("ollama/llama3.1:latest", { ollamaTextOnly: new Set(["ollama/llama3.1:latest"]) })).toBe(false);
   });
 
-  it("treats Ollama models as non-vision when the set is omitted", () => {
-    expect(modelAcceptsImages("ollama/llava")).toBe(false);
-    expect(modelAcceptsImages("ollama/llava", undefined)).toBe(false);
-    expect(modelAcceptsImages("ollama/llava", null)).toBe(false);
+  it("applies Ollama probe evidence only to Ollama ids", () => {
+    const evidence = { ollamaVision: new Set(["ollama/llava", "gpt-5.6-sol"]) };
+    expect(modelAcceptsImages("gpt-5.6-sol", evidence)).toBe(true);
+    expect(modelAcceptsImages("deepseek-v4-flash-vision-exp", evidence)).toBe(true);
   });
 
-  it("ignores the Ollama vision set for non-Ollama ids", () => {
-    const vision = new Set(["ollama/llava", "gpt-5.6-sol"]);
-    expect(modelAcceptsImages("gpt-5.6-sol", vision)).toBe(true);
-    expect(modelAcceptsImages("deepseek-v4-flash-vision-exp", vision)).toBe(true);
+  it("accepts Synthetic's DeepSeek Flash 1214 and refuses its catalog text-only models", () => {
+    const evidence = {
+      textOnlyByProvider: { synthetic: new Set(["hf:zai-org/GLM-4.7-Flash"]) },
+      ownerHints: {
+        synthetic: [
+          "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "hf:zai-org/GLM-4.7-Flash",
+        ],
+      },
+    };
+    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence)).toBe(true);
+    expect(
+      modelAcceptsImages("synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence),
+    ).toBe(true);
+    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash", evidence)).toBe(false);
+  });
+
+  it("keeps provider-specific text-only evidence from blocking another provider's id", () => {
+    const evidence = {
+      textOnlyByProvider: { opencode: new Set(["deepseek-v4.1-flash"]) },
+      ownerHints: { opencode: ["deepseek-v4.1-flash"] },
+    };
+    expect(modelAcceptsImages("opencode/deepseek-v4.1-flash", evidence)).toBe(false);
+    expect(modelAcceptsImages("deepseek/deepseek-v4.1-flash", evidence)).toBe(true);
   });
 });
 
@@ -398,7 +483,7 @@ describe("stripProviderQualifier", () => {
 });
 
 describe("capability predicates on qualified references", () => {
-  it("modelAcceptsImages matches catalog membership of the wire id", () => {
+  it("refuses declared text-only ids on qualified references", () => {
     expect(modelAcceptsImages("opencode/mimo-v2.6-pro")).toBe(true);
     expect(modelAcceptsImages("opencode/mimo-v2.5-free")).toBe(true);
     expect(modelAcceptsImages("mimo/mimo-v2.6-pro")).toBe(true);
@@ -410,24 +495,21 @@ describe("capability predicates on qualified references", () => {
     expect(modelAcceptsAudioVideo("opencode/mimo-v2.5")).toBe(false);
   });
 
-  it("keeps ollama vision probe sets keyed on the full prefixed id", () => {
+  it("keeps Ollama probe evidence keyed on the full prefixed id", () => {
     const vision = new Set(["ollama/llava"]);
-    expect(modelAcceptsImages("ollama/llava", vision)).toBe(true);
-    expect(modelAcceptsImages("ollama/llava")).toBe(false);
+    expect(modelConfirmsImages("ollama/llava", vision)).toBe(true);
+    expect(modelConfirmsImages("ollama/llava")).toBe(false);
+    expect(modelAcceptsImages("ollama/llava", { ollamaVision: vision })).toBe(true);
   });
 
-  it("takes image capability from a provider catalog's own modality field", () => {
-    // OpenRouter publishes `architecture.input_modalities`, so a resold
-    // `vendor/model` id that JSON cannot list still earns the affordance.
-    const discovered = new Set(["openai/gpt-4o", "dots-studio/dots-3-note-preview:free"]);
-    expect(modelAcceptsImages("openrouter/openai/gpt-4o", null, null, discovered)).toBe(true);
-    expect(
-      modelAcceptsImages("dots-studio/dots-3-note-preview:free", null, null, discovered),
-    ).toBe(true);
-    // Without the catalog the same qualified row is refused: OpenAI's `^gpt-`
-    // rule never sees an id that starts with a vendor segment.
-    expect(modelAcceptsImages("openrouter/openai/gpt-4o")).toBe(false);
-    expect(modelAcceptsImages("vendor/text-only:free", null, null, discovered)).toBe(false);
-    expect(modelAcceptsImages("vendor/text-only:free")).toBe(false);
+  it("takes text-only capability from a provider catalog's own modality field", () => {
+    const evidence = {
+      textOnlyByProvider: { openrouter: new Set(["vendor/text-only:free"]) },
+      ownerHints: { openrouter: ["vendor/text-only:free", "openai/gpt-4o"] },
+    };
+    expect(modelAcceptsImages("openrouter/openai/gpt-4o", evidence)).toBe(true);
+    expect(modelAcceptsImages("openrouter/vendor/text-only:free", evidence)).toBe(false);
+    expect(modelAcceptsImages("vendor/text-only:free", evidence)).toBe(false);
+    expect(modelAcceptsImages("openrouter/unknown-model", evidence)).toBe(true);
   });
 });

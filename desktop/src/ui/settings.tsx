@@ -317,10 +317,12 @@ export function SettingsModal({
   ollamaPlan,
   ollamaHiddenCount,
   ollamaVisionModels,
+  ollamaTextOnlyModels,
   onRefreshOllamaModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
+  opencodeTextOnlyModels,
   onRefreshOpencodeModels,
   onRefreshProviderCatalogs,
   onAddMcpSpec,
@@ -395,9 +397,12 @@ export function SettingsModal({
   onRefreshOllamaModels?: () => void;
   /** Prefixed vision-capable Ollama ids (`ollama/llava`) — shown as a badge. */
   ollamaVisionModels?: ReadonlySet<string>;
+  /** Prefixed text-only Ollama ids, refused for image attachments. */
+  ollamaTextOnlyModels?: ReadonlySet<string>;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
+  opencodeTextOnlyModels?: ReadonlySet<string>;
   onRefreshOpencodeModels?: () => void;
   /** Re-query every provider's discovery catalog (models-endpoint providers). */
   onRefreshProviderCatalogs?: () => void;
@@ -577,9 +582,11 @@ export function SettingsModal({
                     ollamaPlan={ollamaPlan}
                     ollamaHiddenCount={ollamaHiddenCount}
                     ollamaVisionModels={ollamaVisionModels}
+                    ollamaTextOnlyModels={ollamaTextOnlyModels}
                     opencodeModels={opencodeModels}
                     opencodeModelsError={opencodeModelsError}
                     opencodeVisionModels={opencodeVisionModels}
+                    opencodeTextOnlyModels={opencodeTextOnlyModels}
                     oauthSignedIn={settings.openaiOAuth?.signedIn ?? false}
                     oauthAccount={settings.openaiOAuth?.account}
                     oauthFlowError={settings.openaiOAuth?.flowError}
@@ -612,6 +619,8 @@ export function SettingsModal({
                     opencodeModels={opencodeModels}
                     ollamaVisionModels={ollamaVisionModels}
                     opencodeVisionModels={opencodeVisionModels}
+                    ollamaTextOnlyModels={ollamaTextOnlyModels}
+                    opencodeTextOnlyModels={opencodeTextOnlyModels}
                   />
                 </SettingsSection>
                 <SettingsSection id="search" labelKey="settings.searchSection">
@@ -2399,9 +2408,11 @@ function PageModels({
   ollamaPlan,
   ollamaHiddenCount,
   ollamaVisionModels,
+  ollamaTextOnlyModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
+  opencodeTextOnlyModels,
   oauthSignedIn,
   oauthAccount,
   oauthFlowError,
@@ -2437,9 +2448,12 @@ function PageModels({
   ollamaHiddenCount?: number;
   /** Prefixed vision-capable Ollama ids (`ollama/llava`) — shown as a badge. */
   ollamaVisionModels?: ReadonlySet<string>;
+  /** Prefixed text-only Ollama ids, refused for image attachments. */
+  ollamaTextOnlyModels?: ReadonlySet<string>;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
+  opencodeTextOnlyModels?: ReadonlySet<string>;
   oauthSignedIn: boolean;
   oauthAccount?: string;
   oauthFlowError?: string;
@@ -2471,6 +2485,8 @@ function PageModels({
     opencodeModels,
     ollamaVisionModels,
     opencodeVisionModels,
+    ollamaTextOnlyModels,
+    opencodeTextOnlyModels,
   });
   const modelsByKey = new Map<ModelCatalogGroupKey, readonly string[]>(
     catalog.groups.map((group) => [group.key, group.models] as const),
@@ -2511,7 +2527,7 @@ function PageModels({
       models={ids}
       enabledSet={enabledSet}
       currentModel={settings.model}
-      acceptsImages={catalog.acceptsImages}
+      acceptsImages={catalog.confirmsImages}
       onToggle={toggleEnabled}
       onSetAll={(enabled) => setProviderEnabled(ids, enabled)}
       onSelect={selectable ? (id) => onSave({ model: id }) : undefined}
@@ -2896,6 +2912,8 @@ function PageFallbacks({
   opencodeModels,
   ollamaVisionModels,
   opencodeVisionModels,
+  ollamaTextOnlyModels,
+  opencodeTextOnlyModels,
 }: {
   settings: SettingsType;
   onSave: (patch: SettingsPatch) => void;
@@ -2903,12 +2921,16 @@ function PageFallbacks({
   opencodeModels?: string[];
   ollamaVisionModels?: ReadonlySet<string>;
   opencodeVisionModels?: ReadonlySet<string>;
+  ollamaTextOnlyModels?: ReadonlySet<string>;
+  opencodeTextOnlyModels?: ReadonlySet<string>;
 }) {
   const catalog = deriveModelCatalog({
     providerCatalogs: settings.providerCatalogs,
     opencodeModels,
     ollamaVisionModels,
     opencodeVisionModels,
+    ollamaTextOnlyModels,
+    opencodeTextOnlyModels,
   });
   const ollamaList = (ollamaModels ?? []).map((id) => `ollama/${id}`);
   // Backups are chosen from the ENABLED models — the same allow-list every picker

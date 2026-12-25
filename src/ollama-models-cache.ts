@@ -7,6 +7,7 @@ const OLLAMA_MODELS_CACHE_FILENAME = "ollama-models-cache.json";
 export interface OllamaModelsCacheEntry {
   models: string[];
   visionModels?: string[];
+  textOnlyModels?: string[];
   plan?: string;
   hiddenCount?: number;
   fetchedAt: number;
@@ -30,6 +31,13 @@ function isCacheEntry(value: unknown): value is OllamaModelsCacheEntry {
   if (
     entry.visionModels !== undefined &&
     (!Array.isArray(entry.visionModels) || !entry.visionModels.every((m) => typeof m === "string"))
+  ) {
+    return false;
+  }
+  if (
+    entry.textOnlyModels !== undefined &&
+    (!Array.isArray(entry.textOnlyModels) ||
+      !entry.textOnlyModels.every((m) => typeof m === "string"))
   ) {
     return false;
   }

@@ -17,6 +17,7 @@
     "hf:Qwen/Qwen3.8-27B",
     "hf:deepseek-ai/DeepSeek-V4.1-Flash",
     "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "hf:moonshotai/Kimi-K3",
     "hf:nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4",
     "hf:openai/gpt-oss-120b",
@@ -42,10 +43,20 @@
       "hf:Qwen/Qwen3.8-27B",
       "hf:deepseek-ai/DeepSeek-V4.1-Flash",
       "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "hf:moonshotai/Kimi-K3",
       "hf:zai-org/GLM-5.3-Flash"
     ],
-    "patterns": ["^(?:syn|infinite):.*:vision$"]
+    "patterns": [
+      "^(?:syn|infinite):.*:vision$",
+      "^hf:deepseek-ai/DeepSeek-V4\\.1-Flash(?:[-:].*)?$"
+    ],
+    "textOnlyModels": [
+      "syn:small:text",
+      "hf:openai/gpt-oss-120b",
+      "hf:zai-org/GLM-5.3",
+      "hf:zai-org/GLM-4.7-Flash"
+    ]
   },
   "modelFilter": null,
   "modelsDev": "synthetic",
@@ -82,7 +93,8 @@
     "strategy": "models-endpoint",
     "listField": "data",
     "idField": "id",
-    "excludeSpeech": false
+    "excludeSpeech": false,
+    "visionField": "input_modalities"
   },
   "routing": {
     "staticCatalog": true,

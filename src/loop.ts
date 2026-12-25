@@ -1,4 +1,4 @@
-import { flattenText, messageOf, sleep } from "@reasonix/core-utils";
+import { flattenText, messageOf, modelAcceptsImages, sleep } from "@reasonix/core-utils";
 import { type DeepSeekClient, Usage } from "./client.js";
 import { claimingSession } from "./code/plan-claim.js";
 import { type PlanRecord, type PlanRepository, planRepository } from "./code/plans.js";
@@ -247,6 +247,9 @@ export interface CacheFirstLoopOptions {
   maxResultTokens?: number;
   /** Image parts resent with each request. Defaults to KEEP_LAST_IMAGES. */
   keepImages?: number;
+  /** Whether a model accepts images. Drives the vision-tool dispatch gate and
+   *  defaults to the declared-capability check. */
+  acceptsImages?: (model: string) => boolean;
   /** User-configured context-window cap (tokens). Undefined = per-model default.
    *  Hot-applied via configure(). */
   ctxMaxOverride?: number;
@@ -501,6 +504,7 @@ export class CacheFirstLoop {
   private _lastCacheShape: CacheShapeSnapshot | null = null;
   /** When true, the stream repetition / "stuck re-thinking" guard is active. */
   private _repetitionGuardEnabled: boolean;
+  private readonly _acceptsImages: (model: string) => boolean;
   /** Cached context total for Desktop's meter — invalidated on any log mutation, prefix
    *  change or refusal fold. */
   private _contextTokensCache: {
@@ -533,6 +537,7 @@ export class CacheFirstLoop {
     this.maxOutputTokens = opts.maxOutputTokens;
     this.maxResultTokens = opts.maxResultTokens ?? DEFAULT_MAX_RESULT_TOKENS;
     this.keepImages = opts.keepImages ?? KEEP_LAST_IMAGES;
+    this._acceptsImages = opts.acceptsImages ?? modelAcceptsImages;
     this.compactionTargetTokens =
       typeof opts.compactionTargetTokens === "number" &&
       Number.isFinite(opts.compactionTargetTokens)
@@ -896,6 +901,8 @@ export class CacheFirstLoop {
         readTracker: this.readTracker,
         rootDir: this.hookCwd,
         images: this._turnImages.map((d) => d.url),
+        model: this.model,
+        acceptsImages: this._acceptsImages(this.model),
       });
 
       const postReport = await runHooks({

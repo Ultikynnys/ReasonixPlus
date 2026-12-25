@@ -1363,6 +1363,10 @@ export interface SettingsEvent {
       ProviderID,
       {
         models: string[];
+        /** Ids the provider's own catalog declared image-capable. */
+        visionModels?: string[];
+        /** Ids the provider's own catalog declared text-only. */
+        textOnlyModels?: string[];
         source: "live" | "cache" | "fallback";
         error?: string;
       }
@@ -1685,10 +1689,10 @@ export interface OllamaModelsEvent {
   type: "$ollama_models";
   /** Raw model ids the endpoint reported (e.g. `llama3.1:latest`). */
   models: string[];
-  /** Subset of `models` confirmed vision-capable (multimodal) — the UI uses
-   *  this to enable image upload for those models. Absent when none detected
-   *  or the catalog couldn't be probed. */
+  /** Subset of `models` confirmed vision-capable (multimodal). */
   visionModels?: string[];
+  /** Subset of `models` confirmed text-only by the same probe. */
+  textOnlyModels?: string[];
   /** The account's Ollama plan (`free`, `pro`, ...) when resolvable via the
    *  cloud `/api/me` endpoint — lets the picker explain filtering. */
   plan?: string;
@@ -1728,6 +1732,7 @@ export interface OpencodeModelsEvent {
   type: "$opencode_models";
   models: string[];
   visionModels?: string[];
+  textOnlyModels?: string[];
   /** Whether a credential (API key / Console OAuth) gated the paid catalog. */
   credentialed?: boolean;
   error?: string;

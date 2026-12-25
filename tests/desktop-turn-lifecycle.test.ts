@@ -21,6 +21,7 @@ import type { TurnImage } from "../src/types.js";
 
 const OPENAI_MODEL = "gate-test-openai";
 const UNCLASSIFIED_MODEL = "gate-test-model";
+const TEXT_ONLY_MODEL = "glm-5.3";
 
 describe("turnStartRejection — pre-flight gate table", () => {
   let tmp: string;
@@ -88,12 +89,17 @@ describe("turnStartRejection — pre-flight gate table", () => {
     expect(openai?.reason).toContain("No OpenAI credential");
   });
 
-  it("images on a non-vision model are rejected before reaching the API", () => {
+  it("images on a declared text-only model are rejected before reaching the API", () => {
     const images: TurnImage[] = [{ url: "data:image/png;base64,AAAA" }];
-    const rejection = turnStartRejection(UNCLASSIFIED_MODEL, images, okEnv);
+    const rejection = turnStartRejection(TEXT_ONLY_MODEL, images, okEnv);
     expect(rejection?.kind).toBe("images-need-vision");
     expect(rejection?.outcome).toBe("stopped");
     expect(rejection?.reason).toContain("vision-capable");
+  });
+
+  it("images pass the gate for a model no provider marked text-only", () => {
+    const images: TurnImage[] = [{ url: "data:image/png;base64,AAAA" }];
+    expect(turnStartRejection(UNCLASSIFIED_MODEL, images, okEnv)).toBeNull();
   });
 
   it("a clean tab passes every gate", () => {

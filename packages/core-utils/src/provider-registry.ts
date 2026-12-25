@@ -33,6 +33,10 @@ export interface ProviderVisionSpec {
   models?: readonly string[];
   /** Regexes matched against the wire model id. */
   patterns?: readonly string[];
+  /** Model ids explicitly documented as text-only: the image gate refuses these. */
+  textOnlyModels?: readonly string[];
+  /** Regexes matched against the wire model id for explicit text-only models. */
+  textOnlyPatterns?: readonly string[];
   /** Named predicate for providers whose vision rule is not a list. */
   predicate?: ProviderVisionPredicate;
   /** A sync may replace this catalog at runtime (the static list is a fallback). */
@@ -677,6 +681,20 @@ function parseVision(value: unknown, where: string): ProviderVisionSpec {
       }
     }
     out.patterns = patterns;
+  }
+  if (raw.textOnlyModels !== undefined) {
+    out.textOnlyModels = texts(raw.textOnlyModels, `${where}.textOnlyModels`);
+  }
+  if (raw.textOnlyPatterns !== undefined) {
+    const patterns = texts(raw.textOnlyPatterns, `${where}.textOnlyPatterns`);
+    for (const [index, pattern] of patterns.entries()) {
+      try {
+        new RegExp(pattern);
+      } catch {
+        fail(`${where}.textOnlyPatterns[${index}]`, "invalid regular expression");
+      }
+    }
+    out.textOnlyPatterns = patterns;
   }
   if (raw.predicate !== undefined) {
     out.predicate = choice<ProviderVisionPredicate>(
@@ -1681,10 +1699,14 @@ export function providerVisionSpec(id: string): ProviderVisionSpec {
     : undefined;
   if (!inherited) return spec.vision;
   return {
-    models: inherited.models,
-    patterns: inherited.patterns,
-    predicate: inherited.predicate,
-    refreshable: spec.vision.refreshable,
-    stripSchemeAndTag: spec.vision.stripSchemeAndTag,
+    ...inherited,
+    ...spec.vision,
+    models: spec.vision.models ?? inherited.models,
+    patterns: spec.vision.patterns ?? inherited.patterns,
+    textOnlyModels: spec.vision.textOnlyModels ?? inherited.textOnlyModels,
+    textOnlyPatterns: spec.vision.textOnlyPatterns ?? inherited.textOnlyPatterns,
+    predicate: spec.vision.predicate ?? inherited.predicate,
+    refreshable: spec.vision.refreshable ?? inherited.refreshable,
+    stripSchemeAndTag: spec.vision.stripSchemeAndTag ?? inherited.stripSchemeAndTag,
   };
 }

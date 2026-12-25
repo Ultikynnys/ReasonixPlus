@@ -3,7 +3,10 @@ import {
   PROVIDER_MODEL_PRECEDENCE,
   type ProviderID,
   type ProviderSpec,
+  catalogVisionModelIds as catalogVisionIds,
   modelAcceptsImages,
+  modelConfirmsImages,
+  modelImageEvidenceFromCatalogs,
   providerSpec,
   providerSpecsInOrder,
   providerStaticModelClaims,
@@ -37,6 +40,8 @@ export interface ProviderCatalogView {
   models: readonly string[];
   /** Ids the provider's own catalogue declared image-capable (`visionField`). */
   visionModels?: readonly string[];
+  /** Ids the provider's own catalogue declared text-only (`visionField`). */
+  textOnlyModels?: readonly string[];
   source: "live" | "cache" | "fallback";
   error?: string;
 }
@@ -54,11 +59,15 @@ export interface ModelCatalogOptions {
   freeTierReady?: boolean;
   ollamaVisionModels?: ReadonlySet<string>;
   opencodeVisionModels?: ReadonlySet<string>;
+  ollamaTextOnlyModels?: ReadonlySet<string>;
+  opencodeTextOnlyModels?: ReadonlySet<string>;
 }
 
 export interface ModelCatalogView {
   groups: ModelCatalogGroup[];
   acceptsImages(model: string | undefined | null): boolean;
+  /** Positive evidence only: the picker's vision badge. */
+  confirmsImages(model: string | undefined | null): boolean;
 }
 
 /** Desktop picker groups — the UI contract every `pickerGroup` must name. */
@@ -197,30 +206,28 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
   }));
   // Built once: a provider card asks `acceptsImages` for every row it renders, and
   // OpenRouter's catalog alone is several hundred ids.
-  const visionModelIds = catalogVisionModelIds(options.providerCatalogs);
+  const visionModelIds = catalogVisionIds(options.providerCatalogs);
+  const evidence = modelImageEvidenceFromCatalogs({
+    providerCatalogs: options.providerCatalogs,
+    opencodeModels,
+    opencodeTextOnly: options.opencodeTextOnlyModels,
+    ollamaVision: options.ollamaVisionModels,
+    ollamaTextOnly: options.ollamaTextOnlyModels,
+  });
+  const acceptsImages = (model: string | undefined | null) => modelAcceptsImages(model, evidence);
 
   return {
     groups,
-    acceptsImages: (model) =>
-      modelAcceptsImages(
+    acceptsImages,
+    confirmsImages: (model) =>
+      acceptsImages(model) &&
+      modelConfirmsImages(
         model,
         options.ollamaVisionModels,
         options.opencodeVisionModels,
         visionModelIds,
       ),
   };
-}
-
-/** Image-capable ids every published catalog reported, unioned. Capability belongs
- *  to a model name, so one catalog's evidence stands for the id everywhere. */
-export function catalogVisionModelIds(
-  catalogs: Partial<Record<ProviderCatalogKey, ProviderCatalogView>> | undefined,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const view of Object.values(catalogs ?? {})) {
-    for (const id of view?.visionModels ?? []) ids.add(id);
-  }
-  return ids;
 }
 
 /** Live catalogs by provider id, for `modelDisplayLabel`: the ids a discovery
@@ -242,4 +249,18 @@ export function modelProviderHints(sources: {
   }
   add("opencode", sources.opencodeModels);
   return hints;
+}
+
+/** Text-only ids every published catalog reported, keyed by provider. */
+export function catalogTextOnlyByProvider(
+  catalogs: Partial<Record<ProviderCatalogKey, ProviderCatalogView>> | undefined,
+): Partial<Record<ProviderCatalogKey, ReadonlySet<string>>> {
+  return modelImageEvidenceFromCatalogs({ providerCatalogs: catalogs }).textOnlyByProvider ?? {};
+}
+
+/** Image-capable ids every published catalog reported, unioned. */
+export function catalogVisionModelIds(
+  catalogs: Partial<Record<ProviderCatalogKey, ProviderCatalogView>> | undefined,
+): ReadonlySet<string> {
+  return catalogVisionIds(catalogs);
 }

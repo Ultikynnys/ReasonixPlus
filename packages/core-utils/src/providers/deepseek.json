@@ -32,7 +32,12 @@
       "deepseek-v4-flash-vision-exp",
       "deepseek-v4.1-flash"
     ],
-    "patterns": ["^deepseek-(?:v\\d+(?:\\.\\d+)?-)?flash(?:[-:.].*)?$"]
+    "patterns": ["^deepseek-(?:v\\d+(?:\\.\\d+)?-)?flash(?:[-:.].*)?$"],
+    "textOnlyPatterns": [
+      "^deepseek-(?:chat|reasoner|r1)(?:$|[-:])",
+      "^deepseek-v\\d+(?:\\.\\d+)?-pro(?:$|[-:])",
+      "^deepseek-v4-flashlite(?:$|[-:])"
+    ]
   },
   "modelFilter": null,
   "reasoningEfforts": ["low", "high", "max"],

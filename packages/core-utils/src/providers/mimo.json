@@ -30,7 +30,8 @@
     "mimo-v2.5-tts-voicedesign"
   ],
   "vision": {
-    "models": ["mimo-v2.6-pro", "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed"]
+    "models": ["mimo-v2.6-pro", "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed"],
+    "textOnlyModels": ["mimo-v2.5-pro", "mimo-v2.5"]
   },
   "modelFilter": null,
   "modelsDev": "xiaomi",

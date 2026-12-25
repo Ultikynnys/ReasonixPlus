@@ -142,6 +142,45 @@ describe("provider model discovery", () => {
     expect(result.visionModels).toEqual(["openai/gpt-4o"]);
   });
 
+  it("reads Synthetic's top-level input_modalities into vision and text-only ids", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+              input_modalities: ["text", "image"],
+            },
+            { id: "hf:zai-org/GLM-4.7-Flash", input_modalities: ["text"] },
+            { id: "syn:large:text", input_modalities: ["text", "image"] },
+            { id: "no-modalities" },
+          ],
+        }),
+      ),
+    );
+
+    const result = await fetchProviderModels({
+      provider: "synthetic",
+      baseUrl: "https://api.synthetic.new/openai/v1",
+      apiKey: "syn-key",
+      fallback: ["syn:large:text"],
+      homeDir: home(),
+      fetchImpl,
+    });
+
+    expect(result.models).toEqual([
+      "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "hf:zai-org/GLM-4.7-Flash",
+      "no-modalities",
+      "syn:large:text",
+    ]);
+    expect(result.visionModels).toEqual([
+      "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "syn:large:text",
+    ]);
+    expect(result.textOnlyModels).toEqual(["hf:zai-org/GLM-4.7-Flash"]);
+  });
+
   it("reports no vision ids when the provider declares no modality field", async () => {
     const fetchImpl = vi
       .fn()
@@ -156,7 +195,7 @@ describe("provider model discovery", () => {
       fetchImpl,
     });
 
-    expect(result).toMatchObject({ source: "live", visionModels: [] });
+    expect(result).toMatchObject({ source: "live", visionModels: [], textOnlyModels: [] });
   });
 
   it("keeps vision ids across a cache read and tolerates a cache written before the field", async () => {

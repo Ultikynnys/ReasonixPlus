@@ -277,8 +277,11 @@ export function stripProviderQualifier(model: string): string {
 }
 
 interface VisionRule {
+  providerId: ProviderID;
   models: ReadonlySet<string>;
   patterns: readonly RegExp[];
+  textOnlyModels: ReadonlySet<string>;
+  textOnlyPatterns: readonly RegExp[];
   stripSchemeAndTag: boolean;
   /** A runtime sync may replace this catalog, so a caller-provided set wins. */
   refreshable: boolean;
@@ -288,52 +291,171 @@ interface VisionRule {
 const VISION_RULES: readonly VisionRule[] = providerSpecsInOrder()
   .filter((spec) => spec.providerId !== null)
   .map((spec) => {
-    const rule = providerVisionSpec(spec.providerId as ProviderID);
+    const providerId = spec.providerId as ProviderID;
+    const rule = providerVisionSpec(providerId);
     return {
+      providerId,
       models: setOf(rule.models ?? []),
       patterns: (rule.patterns ?? []).map((pattern) => new RegExp(pattern)),
+      textOnlyModels: setOf(rule.textOnlyModels ?? []),
+      textOnlyPatterns: (rule.textOnlyPatterns ?? []).map((pattern) => new RegExp(pattern)),
       stripSchemeAndTag: rule.stripSchemeAndTag === true,
       refreshable: rule.refreshable === true,
     };
   });
+
+const VISION_RULE_BY_PROVIDER: ReadonlyMap<ProviderID, VisionRule> = new Map(
+  VISION_RULES.map((rule) => [rule.providerId, rule]),
+);
 
 /** Model-id schemes that route to a provider (`ollama/`), data-declared. */
 const MODEL_SCHEME_PREFIXES: readonly string[] = providerSpecsInOrder().flatMap((spec) =>
   spec.routing.modelScheme ? [spec.routing.modelScheme] : [],
 );
 
-/** Model ids that accept image attachments in user messages — the GPT family,
- *  DeepSeek's vision line, every Gemini model, and whatever a provider declares
- *  in providers.json. Drives the composer affordance, the @-mention conversion
- *  and the images hard gate.
- *
- *  `ollamaVision` holds `ollama/`-prefixed ids confirmed by runtime probing;
- *  `opencodeVision` replaces the static OpenCode set once models.dev syncs;
- *  `discoveredVision` holds ids a provider's own catalogue reported as image-capable. */
+/** Explicit text-only evidence accepted by `modelAcceptsImages`. */
+export interface ModelImageEvidence {
+  /** Wire ids a provider's own published catalog reported text-only, keyed by provider. */
+  textOnlyByProvider?: Partial<Record<ProviderID, ReadonlySet<string>>> | null;
+  /** Live catalog ids per provider, so a bare discovered-only id resolves to its owner. */
+  ownerHints?: ModelOwnerHints | null;
+  /** Raw `ollama/`-prefixed ids a runtime probe confirmed image-capable. */
+  ollamaVision?: ReadonlySet<string> | null;
+  /** Raw `ollama/`-prefixed ids a runtime probe confirmed text-only. */
+  ollamaTextOnly?: ReadonlySet<string> | null;
+}
+
+/** One provider's live discovery catalog, as image capability reads it. */
+export interface ProviderImageCatalog {
+  models?: readonly string[];
+  visionModels?: readonly string[];
+  textOnlyModels?: readonly string[];
+}
+
+export interface ModelImageEvidenceSources {
+  /** Discovery catalogs keyed by the provider id that owns them. */
+  providerCatalogs?: Partial<Record<ProviderID, ProviderImageCatalog>> | null;
+  /** OpenCode's synced catalog ids and its explicitly text-only subset. */
+  opencodeModels?: readonly string[] | null;
+  opencodeTextOnly?: ReadonlySet<string> | null;
+  /** Runtime-probed Ollama ids, prefixed with `ollama/`. */
+  ollamaVision?: ReadonlySet<string> | null;
+  ollamaTextOnly?: ReadonlySet<string> | null;
+}
+
+/** Image-capable ids every published catalog reported, unioned. Capability belongs
+ *  to a model name, so one catalog's evidence stands for the id everywhere. */
+export function catalogVisionModelIds(
+  catalogs: Partial<Record<ProviderID, ProviderImageCatalog>> | null | undefined,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const catalog of Object.values(catalogs ?? {})) {
+    for (const id of catalog?.visionModels ?? []) ids.add(id);
+  }
+  return ids;
+}
+
+/** Assemble the evidence object every surface passes to `modelAcceptsImages`, so
+ *  daemon gates and renderer affordances cannot drift apart. */
+export function modelImageEvidenceFromCatalogs(
+  sources: ModelImageEvidenceSources = {},
+): ModelImageEvidence {
+  const textOnlyByProvider: Partial<Record<ProviderID, ReadonlySet<string>>> = {};
+  const ownerHints: Record<string, readonly string[]> = {};
+  for (const [catalogId, catalog] of Object.entries(sources.providerCatalogs ?? {})) {
+    if (!catalog) continue;
+    const provider = providerSpec(catalogId)?.providerId ?? null;
+    if (!provider) continue;
+    const models = new Set(catalog.models ?? []);
+    for (const id of catalog.textOnlyModels ?? []) models.add(id);
+    if (models.size > 0) ownerHints[provider] = [...models];
+    if (catalog.textOnlyModels && catalog.textOnlyModels.length > 0) {
+      textOnlyByProvider[provider] = new Set(catalog.textOnlyModels);
+    }
+  }
+  const opencodeIds = new Set([
+    ...(sources.opencodeModels ?? []),
+    ...(sources.opencodeTextOnly ?? []),
+  ]);
+  if (opencodeIds.size > 0) ownerHints.opencode = [...opencodeIds];
+  if (sources.opencodeTextOnly && sources.opencodeTextOnly.size > 0) {
+    textOnlyByProvider.opencode = sources.opencodeTextOnly;
+  }
+  return {
+    textOnlyByProvider,
+    ownerHints,
+    ollamaVision: sources.ollamaVision,
+    ollamaTextOnly: sources.ollamaTextOnly,
+  };
+}
+
+/** True when a model can receive image attachments. Modern models are assumed
+ *  image-capable; only explicit provider declarations and modality fields can
+ *  refuse them. Drives the composer affordance, the @-mention conversion, the
+ *  tool exposure gate and the images hard gate. */
 export function modelAcceptsImages(
+  model: string | undefined | null,
+  evidence: ModelImageEvidence = {},
+): boolean {
+  if (typeof model !== "string") return false;
+  const trimmed = model.trim();
+  if (!trimmed) return false;
+  const owner = modelOwnerProvider(trimmed, evidence.ownerHints ?? undefined);
+  // A runtime probe is direct evidence for the hosted copy and overrides
+  // static rules inherited from a model family.
+  if (owner === "ollama") {
+    if (evidence.ollamaVision?.has(trimmed)) return true;
+    if (evidence.ollamaTextOnly?.has(trimmed)) return false;
+  }
+  const wireId = stripProviderQualifier(trimmed);
+  const ownerRule = owner ? VISION_RULE_BY_PROVIDER.get(owner) : undefined;
+  const rules = owner ? (ownerRule ? [ownerRule] : []) : VISION_RULES;
+  const candidate = ownerRule?.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
+  for (const rule of rules) {
+    const ruleCandidate = rule.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
+    if (rule.textOnlyModels.has(ruleCandidate)) return false;
+    if (rule.textOnlyPatterns.some((pattern) => pattern.test(ruleCandidate))) return false;
+  }
+  if (owner && evidence.textOnlyByProvider?.[owner]?.has(candidate)) return false;
+  return true;
+}
+
+/** Positive image-capability evidence, used for the picker's vision badge.
+ *  Unlike the gate, an unknown id is not confirmed — the badge names models a
+ *  provider actually declared image-capable. */
+export function modelConfirmsImages(
   model: string | undefined | null,
   ollamaVision?: ReadonlySet<string> | null,
   opencodeVision?: ReadonlySet<string> | null,
   discoveredVision?: ReadonlySet<string> | null,
 ): boolean {
   if (typeof model !== "string") return false;
-  const wireId = stripProviderQualifier(model);
+  const trimmed = model.trim();
+  if (!trimmed) return false;
+  const wireId = stripProviderQualifier(trimmed);
+  // A probed Ollama copy overrides static family rules for the badge too.
+  if (
+    ollamaVision?.has(trimmed) &&
+    MODEL_SCHEME_PREFIXES.some((scheme) => trimmed.startsWith(scheme))
+  ) {
+    return true;
+  }
+  const owner = modelOwnerProvider(trimmed);
+  const ownRule = owner ? VISION_RULE_BY_PROVIDER.get(owner) : undefined;
+  if (ownRule) {
+    const ownCandidate = ownRule.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
+    if (ownRule.textOnlyModels.has(ownCandidate)) return false;
+    if (ownRule.textOnlyPatterns.some((pattern) => pattern.test(ownCandidate))) return false;
+  }
   for (const rule of VISION_RULES) {
     // A refreshed catalog replaces the static set for the provider allowing it.
     const models = rule.refreshable && opencodeVision ? opencodeVision : rule.models;
-    const candidate = rule.stripSchemeAndTag ? stripOllamaSchemeAndTag(model) : wireId;
+    const candidate = rule.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
     if (models.has(candidate)) return true;
     if (rule.patterns.some((pattern) => pattern.test(candidate))) return true;
   }
   // A provider's own published catalogue is evidence too, and it is keyed on the
   // wire id that catalogue listed: a resold `vendor/model` id arrives qualified.
   if (discoveredVision?.has(wireId)) return true;
-  // A probed catalog stores scheme-prefixed ids, so it is keyed on the raw model.
-  if (
-    ollamaVision?.has(model) &&
-    MODEL_SCHEME_PREFIXES.some((scheme) => model.startsWith(scheme))
-  ) {
-    return true;
-  }
   return false;
 }

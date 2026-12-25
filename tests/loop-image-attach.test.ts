@@ -145,6 +145,48 @@ describe("CacheFirstLoop — image attachments (OpenAI vision parts)", () => {
     expect(toolMsg?.content).toContain("visible to you directly");
   });
 
+  it("refuses see_image for a text-only model without delivering pixels", async () => {
+    const root = mkdtempSync(join(tmpdir(), "see-image-text-only-"));
+    try {
+      const bytes = await new Jimp({ width: 4, height: 4, color: 0x00ff00ff }).getBuffer(
+        "image/png",
+      );
+      writeFileSync(join(root, "sprite.png"), bytes);
+      const { client, captured } = makeFakeClient([
+        {
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "see_image", arguments: JSON.stringify({ path: "sprite.png" }) },
+            },
+          ],
+        },
+        { content: "ok" },
+      ]);
+      const tools = new ToolRegistry();
+      registerSeeImageTool(tools, { rootDir: root });
+      const loop = new CacheFirstLoop({
+        client,
+        prefix: new ImmutablePrefix({ system: "be brief" }),
+        stream: false,
+        tools,
+        model: "glm-5.3",
+        acceptsImages: () => false,
+        hookCwd: root,
+      });
+      await consume(loop, "describe this");
+
+      const messages = captured[1]!.messages;
+      const toolMsg = messages.find((m) => m.role === "tool");
+      expect(toolMsg?.content).toContain("glm-5.3");
+      expect(toolMsg?.content).toContain("cannot receive images");
+      expect(messages.some((m) => m.role === "user" && Array.isArray(m.content))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("delivers a see_image path call's pixels to the model on a USER message", async () => {
     const root = mkdtempSync(join(tmpdir(), "see-image-loop-"));
     try {

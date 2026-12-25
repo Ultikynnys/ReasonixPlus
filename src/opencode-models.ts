@@ -37,6 +37,8 @@ export interface OpencodeModelsCacheEntry {
   freeModels: string[];
   /** Subset with `attachment: true` — accepts image input. */
   visionModels: string[];
+  /** Subset with `attachment: false` — explicitly text-only. */
+  textOnlyModels: string[];
   /** Ids that route to the OpenCode Go endpoint. */
   goModels: string[];
   reasoningEfforts: ReasoningEffortMap;
@@ -46,6 +48,7 @@ export interface OpencodeModelsCacheEntry {
 export interface OpencodeModelsSnapshot {
   models: string[];
   visionModels: string[];
+  textOnlyModels: string[];
   reasoningEfforts: ReasoningEffortMap;
   checkedAt: number;
   error?: string;
@@ -104,6 +107,7 @@ function normalizeCacheEntry(value: unknown): OpencodeModelsCacheEntry | null {
     models,
     freeModels: stringArray(entry.freeModels) ?? models,
     visionModels: stringArray(entry.visionModels) ?? [],
+    textOnlyModels: stringArray(entry.textOnlyModels) ?? [],
     goModels: stringArray(entry.goModels) ?? [],
     reasoningEfforts: reasoningEffortsMap(entry.reasoningEfforts),
     checkedAt: typeof entry.checkedAt === "number" ? entry.checkedAt : 0,
@@ -165,10 +169,12 @@ function snapshotFromCache(
   const vision = new Set<string>(OPENCODE_VISION_MODELS);
   for (const id of cached.visionModels) vision.add(id);
   const visionModels = Array.from(vision).filter((id) => ids.has(id));
+  const textOnlyModels = Array.from(new Set(cached.textOnlyModels)).filter((id) => ids.has(id));
 
   return {
     models: Array.from(ids),
     visionModels,
+    textOnlyModels,
     reasoningEfforts: { ...cached.reasoningEfforts },
     checkedAt: cached.checkedAt,
     ...(error !== undefined ? { error } : {}),
@@ -192,6 +198,7 @@ function collect(
   models: Set<string>,
   free: Set<string>,
   vision: Set<string>,
+  textOnly: Set<string>,
 ): void {
   const rawModels = (provider?.models ?? {}) as Record<string, unknown>;
   for (const [id, rawModel] of Object.entries(rawModels)) {
@@ -202,6 +209,7 @@ function collect(
     const cost = m.cost as { input?: number } | undefined;
     if (cost && cost.input === 0) free.add(id);
     if (m.attachment === true) vision.add(id);
+    else if (m.attachment === false) textOnly.add(id);
   }
 }
 
@@ -258,9 +266,10 @@ export async function fetchOpencodeModels(
     const modelsSet = new Set<string>();
     const freeSet = new Set<string>();
     const visionSet = new Set<string>();
+    const textOnlySet = new Set<string>();
     const reasoningEfforts: ReasoningEffortMap = {};
-    collect(zen, modelsSet, freeSet, visionSet);
-    collect(go, modelsSet, freeSet, visionSet);
+    collect(zen, modelsSet, freeSet, visionSet, textOnlySet);
+    collect(go, modelsSet, freeSet, visionSet, textOnlySet);
     captureReasoning(go, "opencode", reasoningEfforts);
     captureReasoning(zen, "opencode", reasoningEfforts);
     for (const { key, provider } of NATIVE_REASONING_PROVIDERS) {
@@ -293,6 +302,7 @@ export async function fetchOpencodeModels(
       models: Array.from(modelsSet),
       freeModels: Array.from(freeSet),
       visionModels: Array.from(visionSet),
+      textOnlyModels: Array.from(textOnlySet),
       goModels: Array.from(goSet),
       reasoningEfforts,
       checkedAt: Date.now(),
@@ -311,6 +321,7 @@ export async function fetchOpencodeModels(
     return {
       models: Array.from(ids),
       visionModels: Array.from(OPENCODE_VISION_MODELS).filter((id) => ids.has(id)),
+      textOnlyModels: [],
       reasoningEfforts: {},
       checkedAt: 0,
       error: errorMsg,

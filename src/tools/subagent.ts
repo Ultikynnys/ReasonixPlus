@@ -1,7 +1,7 @@
 /** Isolated child loop. Inherits the parent registry minus delegation entry points and
  *  every plan tool; inherits the parent's hooks and loop policy, bar forced invariants. */
 
-import { PLAN_TOOL_NAMES, capWithMarker } from "@reasonix/core-utils";
+import { PLAN_TOOL_NAMES, capWithMarker, modelAcceptsImages } from "@reasonix/core-utils";
 import { type DeepSeekClient, Usage } from "../client.js";
 import {
   type ReasoningEffort,
@@ -174,6 +174,9 @@ export interface SpawnSubagentOptions {
    *  `*` grants a name prefix (`ghidra_*`), so one list can span several servers.
    *  NEVER_INHERITED still wins. */
   allowedTools?: readonly string[];
+  /** Whether the child model accepts images. Hides vision-only tools from its
+   *  prefix and refuses them at dispatch; defaults to the declared check. */
+  acceptsImages?: (model: string) => boolean;
   /** Continue an earlier session instead of starting fresh — loads the prior messages from disk; `task` is treated as a continuation nudge. */
   resumeSession?: string;
   /** Everything the child loop inherits from the parent loop (cap, compaction trigger,
@@ -227,6 +230,8 @@ export interface SubagentToolOptions {
   /** Live inherited-loop options, resolved at spawn time so a mid-session cap, ratio or
    *  hook change applies to the next child without rebuilding the toolset. */
   inherited?: () => SubagentLoopOptions | undefined;
+  /** Image capability predicate shared with the parent tab; read at spawn time. */
+  acceptsImages?: (model: string) => boolean;
 }
 
 /** Memory-stable prefix — shared across spawns, cached. The model-dependent escalation contract is appended per spawn so a pro spawn doesn't get told it's running on flash (#582). */
@@ -347,6 +352,7 @@ function stepOrAbandon<T>(
 /** Errors captured in the result shape, never thrown — caller decides how to surface. */
 export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<SubagentResult> {
   const model = resolveSubagentModel(opts.model, opts.configPath);
+  const acceptsImages = opts.acceptsImages ?? modelAcceptsImages;
   const effort = opts.effort ?? DEFAULT_SUBAGENT_EFFORT;
   // The child inherits the parent's configured cap, so its enforced limit and the
   // denominator the UI's ctx meter displays are the same number the tab runs on.
@@ -430,7 +436,7 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     : forkRegistryExcluding(opts.parentRegistry, NEVER_INHERITED_TOOLS);
   const childPrefix = new ImmutablePrefix({
     system: opts.system,
-    toolSpecs: childTools.specs(),
+    toolSpecs: childTools.specs({ acceptsImages: acceptsImages(model) }),
   });
   const childLoop = new CacheFirstLoop({
     // Inherited FIRST, so the forced invariants below can never be overridden by the
@@ -440,6 +446,7 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     prefix: childPrefix,
     tools: childTools,
     model,
+    acceptsImages,
     // The child thinks on the session's current effort, so a delegated task reasons
     // as hard as the chat that commissioned it. Only a caller that hands no effort
     // down at all falls back to the constrained subagent budget.
@@ -892,6 +899,7 @@ export function registerSubagentTool(
           ...(ctx?.waveSize !== undefined ? { waveSize: ctx.waveSize } : {}),
           parentSignal: mergeSignals(ctx?.signal, ctx?.cancelSignal),
           inherited: opts.inherited?.(),
+          acceptsImages: opts.acceptsImages,
         });
         if (opts.onSpawnComplete) {
           try {

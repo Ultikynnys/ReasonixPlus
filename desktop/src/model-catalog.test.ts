@@ -75,22 +75,24 @@ describe("deriveModelCatalog", () => {
     );
   });
 
-  it("uses dynamic OpenCode vision evidence", () => {
+  it("confirms dynamic OpenCode vision and assumes an unknown model is capable", () => {
     const catalog = deriveModelCatalog({
       opencodeModels: ["dynamic-vision-free"],
       opencodeVisionModels: new Set(["dynamic-vision-free"]),
     });
 
-    expect(catalog.acceptsImages("dynamic-vision-free")).toBe(true);
-    expect(catalog.acceptsImages("unknown-model")).toBe(false);
+    expect(catalog.confirmsImages("dynamic-vision-free")).toBe(true);
+    expect(catalog.acceptsImages("unknown-model")).toBe(true);
+    expect(catalog.confirmsImages("unknown-model")).toBe(false);
   });
 
-  it("takes image capability from a published catalog's own modality field", () => {
+  it("refuses a catalog's declared text-only ids and defaults unknown ids capable", () => {
     const catalog = deriveModelCatalog({
       providerCatalogs: {
         openrouter: {
           models: ["openai/gpt-4o", "vendor/text-only"],
           visionModels: ["openai/gpt-4o"],
+          textOnlyModels: ["vendor/text-only"],
           source: "live",
         },
       },
@@ -99,9 +101,11 @@ describe("deriveModelCatalog", () => {
     // The row value is qualified, so the verdict must match the wire id the
     // catalog reported, not the picker value.
     expect(catalog.acceptsImages("openrouter/openai/gpt-4o")).toBe(true);
-    // An id the same catalog left as text-only stays refused.
+    expect(catalog.confirmsImages("openrouter/openai/gpt-4o")).toBe(true);
+    // An id the same catalog declared text-only stays refused.
     expect(catalog.acceptsImages("vendor/text-only")).toBe(false);
     expect(catalog.acceptsImages("openrouter/vendor/text-only")).toBe(false);
+    expect(catalog.acceptsImages("openrouter/unknown-model")).toBe(true);
   });
 
   it("qualifies opencode ids that an earlier provider catalog serves", () => {

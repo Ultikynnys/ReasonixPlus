@@ -31,6 +31,10 @@ export interface ToolCallContext extends PauseAskContext {
   writeGateDone?: boolean;
   /** Data-URL image attachments of the current user turn (vision tools). */
   images?: readonly string[];
+  /** Model handling this call. */
+  model?: string;
+  /** Whether the model accepts images. */
+  acceptsImages?: boolean;
   /** Project root the turn is running in — for resolving relative paths. */
   rootDir?: string;
   /** Per-result token budget the loop will enforce after dispatch. Tools can size
@@ -61,6 +65,9 @@ export interface ToolDefinition<A = any, R = any> {
   skipTruncationSave?: boolean;
   /** Default true. Set false for a dispatchable alias that ships only when a provider explicitly requires it. */
   advertise?: boolean;
+  /** Requires a vision-capable model: hidden when `specs({ acceptsImages: false })`
+   *  and refused at dispatch when the loop's model rejects images. */
+  requiresVision?: boolean;
   fn: (args: A, ctx?: ToolCallContext) => R | Promise<R>;
 }
 
@@ -73,6 +80,11 @@ export interface ToolRegistryOptions {
   /** Auto-flatten + re-nest at dispatch; default true. */
   autoFlatten?: boolean;
   rateLimit?: ToolRateLimitOption;
+}
+
+export interface ToolSpecFilter {
+  /** Whether the target model accepts images. False omits tools marked `requiresVision`. */
+  acceptsImages?: boolean;
 }
 
 export type ToolCallAuditEvent = {
@@ -263,23 +275,38 @@ export class ToolRegistry {
     };
   }
 
-  private collectSpecs(includeHidden: boolean): ToolSpec[] {
+  private collectSpecs(includeHidden: boolean, filter: ToolSpecFilter = {}): ToolSpec[] {
     const out: ToolSpec[] = [];
     for (const [name, tool] of this._tools) {
       if (!includeHidden && tool.advertise === false) continue;
+      if (!includeHidden && filter.acceptsImages === false && tool.requiresVision === true)
+        continue;
       const spec = this.specOf(name);
       if (spec) out.push(spec);
     }
     return out;
   }
 
-  specs(): ToolSpec[] {
-    return this.collectSpecs(false);
+  /** Specs for the model's tool list. Hidden aliases and vision-only tools the
+   *  model cannot use are omitted; the default filter assumes image capability. */
+  specs(filter: ToolSpecFilter = {}): ToolSpec[] {
+    return this.collectSpecs(false, filter);
   }
 
   /** Specs for every registered tool, including aliases hidden from normal advertisement. */
   allSpecs(): ToolSpec[] {
     return this.collectSpecs(true);
+  }
+
+  /** Advertised tools that require a vision-capable model. */
+  visionSpecs(): ToolSpec[] {
+    const out: ToolSpec[] = [];
+    for (const [name, tool] of this._tools) {
+      if (tool.requiresVision !== true || tool.advertise === false) continue;
+      const spec = this.specOf(name);
+      if (spec) out.push(spec);
+    }
+    return out;
   }
 
   async dispatch(
@@ -305,6 +332,10 @@ export class ToolRegistry {
       rootDir?: string;
       /** Data-URL image attachments of the current user turn — forwarded into the tool ctx for vision tools. */
       images?: readonly string[];
+      /** Model handling this call; names the model in vision-refusal results. */
+      model?: string;
+      /** Whether the model accepts images. False refuses tools marked `requiresVision`. */
+      acceptsImages?: boolean;
     } = {},
   ): Promise<string | UserContentPart[]> {
     const tool = this._tools.get(name);
@@ -358,6 +389,15 @@ export class ToolRegistry {
     }
     // Validation passed — this tool's malformed-args streak is broken.
     this._lastMalformed.delete(name);
+
+    // A text-only model cannot consume the pixels a vision-only tool returns.
+    if (tool.requiresVision && opts.acceptsImages === false) {
+      const subject = opts.model ? `model ${opts.model}` : "this model";
+      return JSON.stringify({
+        error: `${name}: unavailable for ${subject}, which cannot receive images. No image pixels were delivered; tell the user the current model is not vision-capable.`,
+        rejectedReason: "vision",
+      });
+    }
 
     // Read-only enforcement — runs AFTER arg parsing so a tool with a
     // runtime `readOnlyCheck` can inspect the actual args (e.g.
@@ -432,6 +472,8 @@ export class ToolRegistry {
         images: opts.images,
         rootDir: opts.rootDir,
         maxResultTokens: opts.maxResultTokens,
+        model: opts.model,
+        acceptsImages: opts.acceptsImages,
       });
       // A content-parts array (e.g. see_image returning an image_url part so a
       // vision model receives the actual pixels) flows through unchanged — it
