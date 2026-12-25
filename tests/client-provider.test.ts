@@ -1482,6 +1482,116 @@ describe("client-opencode-session", () => {
       ]);
     });
 
+    it("keeps every argument fragment when one SSE delta carries several tool-call entries", async () => {
+      const frames = [
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  { index: 0, id: "call-1", type: "function", function: { name: "read_file" } },
+                ],
+              },
+            },
+          ],
+        })}\n\n`,
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  { index: 0, function: { arguments: '{"path": "' } },
+                  { index: 0, function: { arguments: "data/config.toml" } },
+                  { index: 0, function: { arguments: '"}' } },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      ];
+      const fetch = vi.fn(
+        async () =>
+          new Response(new TextEncoder().encode(frames.join("")), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      ) as unknown as typeof globalThis.fetch;
+      const client = new DeepSeekClient({
+        apiKey: "public",
+        baseUrl: "https://opencode.ai/zen/v1",
+        allowMissingKey: true,
+        fetch,
+      });
+
+      const reply = await client.chat({
+        model: "deepseek-v4.1-flash-free",
+        messages: [{ role: "user", content: "read a file" }],
+      });
+
+      expect(reply.toolCalls).toEqual([
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "read_file", arguments: '{"path": "data/config.toml"}' },
+        },
+      ]);
+    });
+
+    it("keeps parallel tool calls packed into one delta", async () => {
+      const frames = [
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call-a",
+                    function: { name: "read_file", arguments: '{"path":"a.ts"}' },
+                  },
+                  {
+                    index: 1,
+                    id: "call-b",
+                    function: { name: "read_file", arguments: '{"path":"b.ts"}' },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      ];
+      const fetch = vi.fn(
+        async () =>
+          new Response(new TextEncoder().encode(frames.join("")), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      ) as unknown as typeof globalThis.fetch;
+      const client = new DeepSeekClient({
+        apiKey: "public",
+        baseUrl: "https://opencode.ai/zen/v1",
+        allowMissingKey: true,
+        fetch,
+      });
+
+      const reply = await client.chat({
+        model: "deepseek-v4.1-flash-free",
+        messages: [{ role: "user", content: "read both" }],
+      });
+
+      expect(reply.toolCalls.map((call) => call.function)).toEqual([
+        { name: "read_file", arguments: '{"path":"a.ts"}' },
+        { name: "read_file", arguments: '{"path":"b.ts"}' },
+      ]);
+    });
+
     it("does not send the session header for non-opencode providers", async () => {
       const { fetch, headers } = headerCapturingFetch();
       const client = new DeepSeekClient({

@@ -1519,6 +1519,40 @@ describe("client-ollama-native", () => {
       expect(usage!.promptEvalDurationMs).toBe(5);
     });
 
+    it("preserves every tool call when one NDJSON frame carries several", async () => {
+      const lines = [
+        {
+          model: "qwen3:32b",
+          message: {
+            role: "assistant",
+            tool_calls: [
+              { function: { name: "read_file", arguments: { path: "a.ts" } } },
+              { function: { name: "read_file", arguments: { path: "b.ts" } } },
+            ],
+          },
+          done: false,
+        },
+        { model: "qwen3:32b", message: { role: "assistant", content: "" }, done: true },
+      ];
+      const { fetch } = mockOllamaFetch(`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+      const client = new DeepSeekClient({
+        baseUrl: "http://localhost:11434/v1",
+        allowMissingKey: true,
+        fetch,
+      });
+      const deltas: Array<{ index?: number; name?: string; argumentsDelta?: string }> = [];
+      for await (const chunk of client.stream({
+        model: "ollama/qwen3:32b",
+        messages: [{ role: "user", content: "hi" }],
+      })) {
+        if (chunk.toolCallDelta) deltas.push(chunk.toolCallDelta);
+      }
+      expect(deltas).toEqual([
+        { index: 0, id: undefined, name: "read_file", argumentsDelta: '{"path":"a.ts"}' },
+        { index: 1, id: undefined, name: "read_file", argumentsDelta: '{"path":"b.ts"}' },
+      ]);
+    });
+
     it("rejects a stream that EOFs without the done:true completion frame", async () => {
       const truncated = [
         { model: "qwen3:32b", message: { role: "assistant", content: "partial" }, done: false },

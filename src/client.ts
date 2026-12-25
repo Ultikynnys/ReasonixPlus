@@ -617,14 +617,7 @@ async function drainStatusChunks<T>(gen: AsyncGenerator<StreamChunk, T>): Promis
 export interface StreamChunk {
   contentDelta?: string;
   reasoningDelta?: string;
-  toolCallDelta?: {
-    index: number;
-    id?: string;
-    name?: string;
-    argumentsDelta?: string;
-    /** Gemini 3.x function-call thought signature, forwarded verbatim. */
-    thoughtSignature?: string;
-  };
+  toolCallDelta?: ToolCallDelta;
   usage?: Usage;
   finishReason?: string;
   /** Normalized refusal / safety / filter reason, set once when the provider signals one. */
@@ -638,6 +631,60 @@ export interface StreamChunk {
    *  caller gets while an alive request has nothing else to report. */
   status?: ClientStatus;
   raw: any;
+}
+
+export interface ToolCallDelta {
+  index: number;
+  id?: string;
+  name?: string;
+  argumentsDelta?: string;
+  /** Gemini 3.x function-call thought signature, forwarded verbatim. */
+  thoughtSignature?: string;
+}
+
+/** One OpenAI-compatible SSE frame may carry several tool-call entries, including
+ *  multiple argument fragments for the same call. Keep every non-empty entry in wire order. */
+function openAiToolCallDeltas(raw: unknown): ToolCallDelta[] {
+  if (!Array.isArray(raw)) return [];
+  const deltas: ToolCallDelta[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const tc = entry as {
+      index?: unknown;
+      id?: unknown;
+      function?: { name?: unknown; arguments?: unknown };
+    };
+    const args = tc.function?.arguments;
+    const delta: ToolCallDelta = {
+      index: typeof tc.index === "number" ? tc.index : 0,
+      id: typeof tc.id === "string" ? tc.id : undefined,
+      name: typeof tc.function?.name === "string" ? tc.function.name : undefined,
+      argumentsDelta:
+        typeof args === "string"
+          ? args
+          : args === undefined
+            ? undefined
+            : stringifyJsonTransport(args),
+    };
+    if (
+      delta.id !== undefined ||
+      delta.name !== undefined ||
+      (delta.argumentsDelta !== undefined && delta.argumentsDelta !== "")
+    ) {
+      deltas.push(delta);
+    }
+  }
+  return deltas;
+}
+
+/** Native Ollama delivers complete, separate tool calls in one frame. */
+function ollamaToolCallDelta(tc: any, index: number): ToolCallDelta {
+  return {
+    index,
+    id: typeof tc?.id === "string" ? tc.id : undefined,
+    name: typeof tc?.function?.name === "string" ? tc.function.name : "",
+    argumentsDelta: stringifyNativeToolCallArguments(tc?.function?.arguments),
+  };
 }
 
 export interface BalanceInfo {
@@ -1891,8 +1938,7 @@ export class DeepSeekClient {
         return; // skip malformed frame
       }
       if (json.done === true) sawDone = true;
-      const chunk = this.parseNativeOllamaChunk(opts, json);
-      if (chunk) queue.push(chunk);
+      for (const chunk of this.parseNativeOllamaChunks(opts, json)) queue.push(chunk);
     };
     const queue: StreamChunk[] = [];
     try {
@@ -1943,41 +1989,45 @@ export class DeepSeekClient {
     }
   }
 
-  /** Convert one native NDJSON line into a StreamChunk. Content and thinking
-   *  arrive as deltas; tool calls are complete objects; the done line carries
-   *  the metrics and the finish reason. */
-  private parseNativeOllamaChunk(opts: ChatRequestOptions, json: any): StreamChunk | null {
-    const chunk: StreamChunk = { raw: json };
+  /** Convert one native NDJSON line into its StreamChunks. Content and thinking
+   *  arrive as deltas; tool calls are complete objects and may arrive together;
+   *  the done line carries the metrics and the finish reason. */
+  private parseNativeOllamaChunks(opts: ChatRequestOptions, json: any): StreamChunk[] {
+    const base: StreamChunk = { raw: json };
     const message = json.message ?? {};
     if (typeof message.content === "string" && message.content.length > 0) {
-      chunk.contentDelta = message.content;
+      base.contentDelta = message.content;
     }
     if (typeof message.thinking === "string" && message.thinking.length > 0) {
-      chunk.reasoningDelta = message.thinking;
-    }
-    if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
-      const tc = message.tool_calls[0];
-      chunk.toolCallDelta = {
-        index: 0,
-        id: tc.id,
-        name: tc.function?.name ?? "",
-        argumentsDelta: stringifyNativeToolCallArguments(tc.function?.arguments),
-      };
+      base.reasoningDelta = message.thinking;
     }
     if (json.done === true) {
-      chunk.finishReason =
+      base.finishReason =
         typeof json.done_reason === "string" && json.done_reason ? json.done_reason : "stop";
       if (json.prompt_eval_count !== undefined || json.eval_count !== undefined) {
-        chunk.usage = this.usageForOllama(opts, json);
+        base.usage = this.usageForOllama(opts, json);
       }
     }
-    return chunk.contentDelta !== undefined ||
-      chunk.reasoningDelta !== undefined ||
-      chunk.toolCallDelta !== undefined ||
-      chunk.usage !== undefined ||
-      chunk.finishReason !== undefined
-      ? chunk
-      : null;
+    const toolCalls = Array.isArray(message.tool_calls)
+      ? message.tool_calls.filter((call: unknown) => call !== null && typeof call === "object")
+      : [];
+    if (toolCalls.length > 0) {
+      const first: StreamChunk = {
+        ...base,
+        toolCallDelta: ollamaToolCallDelta(toolCalls[0], 0),
+      };
+      const extras: StreamChunk[] = toolCalls.slice(1).map((tc: any, offset: number) => ({
+        raw: json,
+        toolCallDelta: ollamaToolCallDelta(tc, offset + 1),
+      }));
+      return [first, ...extras];
+    }
+    return base.contentDelta !== undefined ||
+      base.reasoningDelta !== undefined ||
+      base.usage !== undefined ||
+      base.finishReason !== undefined
+      ? [base]
+      : [];
   }
 
   /** Ollama reports prompt_eval_count / eval_count / durations, never a
@@ -2265,25 +2315,16 @@ export class DeepSeekClient {
           } else if (typeof delta.reasoning === "string" && delta.reasoning.length > 0) {
             chunk.reasoningDelta = delta.reasoning;
           }
-          if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
-            const tc = delta.tool_calls[0];
-            chunk.toolCallDelta = {
-              index: tc.index ?? 0,
-              id: tc.id,
-              name: tc.function?.name,
-              argumentsDelta:
-                typeof tc.function?.arguments === "string"
-                  ? tc.function.arguments
-                  : tc.function?.arguments === undefined
-                    ? undefined
-                    : stringifyJsonTransport(tc.function.arguments),
-            };
-          }
+          const toolDeltas = openAiToolCallDeltas(delta.tool_calls);
+          if (toolDeltas.length > 0) chunk.toolCallDelta = toolDeltas[0];
           const rawUsage = json.usage ?? (Usage.hasApiUsage(json) ? json : undefined);
           if (rawUsage) {
             chunk.usage = Usage.fromApi(rawUsage);
           }
           queue.push(chunk);
+          for (let i = 1; i < toolDeltas.length; i++) {
+            queue.push({ raw: json, toolCallDelta: toolDeltas[i] });
+          }
         } catch {
           /* skip malformed sse frame */
         }
