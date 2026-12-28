@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { providerSpec } from "@reasonix/core-utils";
@@ -8,6 +8,7 @@ import {
   tabCurrentModelUsable,
   tabHasCredential,
 } from "../src/cli/commands/desktop.js";
+import { type ReasonixConfig, writeConfig } from "../src/config.js";
 
 /** Minimal tab stub — the gate functions only read `currentModel`. */
 type TabStub = { currentModel: string };
@@ -111,8 +112,6 @@ describe("desktop setup gate (#welcome)", () => {
 
   /** Write `~/.reasonix/config.json` inside the stubbed home. */
   function writeConfigFor(cfg: Record<string, unknown>): void {
-    const home = join(tmp, ".reasonix");
-    mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, "config.json"), JSON.stringify(cfg), "utf8");
+    writeConfig(cfg as ReasonixConfig, join(tmp, ".reasonix", "config.json"));
   }
 });
