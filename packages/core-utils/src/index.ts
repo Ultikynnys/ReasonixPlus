@@ -117,7 +117,6 @@ export {
   modelConfirmsImages,
   modelDisplayLabel,
   modelDisplayName,
-  modelImageEvidenceFromCatalogs,
   modelOwnerProvider,
   modelProviderTag,
   modelWireName,
@@ -127,8 +126,6 @@ export {
   stripProviderQualifier,
 } from "./models.js";
 export type {
-  ModelImageEvidence,
-  ModelImageEvidenceSources,
   ModelOwnerHints,
   ParsedModelRef,
   ProviderImageCatalog,

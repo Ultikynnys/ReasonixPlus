@@ -367,11 +367,9 @@ import {
   type ProviderUsageView,
   SEARCH_ENGINE_SPECS,
   type SearchSettingsMap,
-  catalogVisionModelIds as catalogVisionIds,
   codexUsageView,
   experientialUsageView,
   mimoUsageView,
-  modelImageEvidenceFromCatalogs,
   ollamaUsageView,
   opencodeUsageView,
   openrouterKeyView,
@@ -2448,20 +2446,6 @@ const OLLAMA_CATALOG_TTL_MS = 60_000;
 let ollamaCatalogCache: OllamaCatalogSnapshot | null = null;
 let ollamaCatalogInflight: Promise<OllamaCatalogSnapshot> | null = null;
 
-/** Prefixed vision set (`ollama/<id>`) built from the last fetched catalog. */
-export function ollamaVisionModelIds(): ReadonlySet<string> {
-  const snap = ollamaCatalogCache;
-  if (!snap?.visionModels) return new Set();
-  return new Set(snap.visionModels.map((id) => `ollama/${id}`));
-}
-
-/** Prefixed text-only set (`ollama/<id>`) confirmed by the runtime probe. */
-export function ollamaTextOnlyModelIds(): ReadonlySet<string> {
-  const snap = ollamaCatalogCache;
-  if (!snap?.textOnlyModels) return new Set();
-  return new Set(snap.textOnlyModels.map((id) => `ollama/${id}`));
-}
-
 /** Test-only: reset the module-level catalog cache between tests. */
 export function resetOllamaCatalogCacheForTest(): void {
   ollamaCatalogCache = null;
@@ -2541,31 +2525,6 @@ async function refreshProviderCatalogs(force = false, provider?: string): Promis
   publishProviderCatalogs();
 }
 let publishProviderCatalogs = () => {};
-
-/** Latest OpenCode sync: its catalog ids resolve bare owners, and its text-only
- *  evidence feeds the image gate. */
-let opencodeCatalogModels: readonly string[] = [];
-let opencodeTextOnlyModels: ReadonlySet<string> = new Set();
-
-/** Ids the published discovery catalogs declared image-capable. */
-export function catalogVisionModelIds(): ReadonlySet<string> {
-  return catalogVisionIds(providerCatalogs);
-}
-
-/** The image gate: modern models are assumed vision-capable, refusing only ids a
- *  provider declaration, published modality field, or runtime probe marked text-only. */
-export function modelAcceptsImageAttachments(model: string): boolean {
-  return modelAcceptsImages(
-    model,
-    modelImageEvidenceFromCatalogs({
-      providerCatalogs,
-      opencodeModels: opencodeCatalogModels,
-      opencodeTextOnly: opencodeTextOnlyModels,
-      ollamaVision: ollamaVisionModelIds(),
-      ollamaTextOnly: ollamaTextOnlyModelIds(),
-    }),
-  );
-}
 
 /** Fetch the repo history for the Settings changelog page. Broadcast tabId-less
  *  (like $opencode_models): it depends on no tab state, so one fetch serves every
@@ -2648,8 +2607,6 @@ export async function refreshOpencodeModels(force = false, tab?: Tab): Promise<v
   const freeTier = await freeTierStatus();
   try {
     const snap = await fetchOpencodeModels({ force, credentialed });
-    opencodeCatalogModels = snap.models;
-    opencodeTextOnlyModels = new Set(snap.textOnlyModels);
     emitOpencodeCatalog({ ...snap, credentialed, freeTier });
     if (tab && snap.error) {
       emit({ type: "$error", message: `OpenCode model sync warning: ${snap.error}` }, tab.id);
@@ -6471,14 +6428,13 @@ function refuseUnrunnableModel(tab: Tab): void {
  *  `outcome` the $turn_complete settlement. Pure over its inputs — env probes
  *  arrive as booleans so the table can be driven from tests. */
 export type TurnStartRejection = {
-  kind: "pending-tab" | "runtime-missing" | "credential-unavailable" | "images-need-vision";
+  kind: "pending-tab" | "runtime-missing" | "credential-unavailable";
   outcome: "aborted" | "stopped";
   reason?: string;
 };
 
 export function turnStartRejection(
   model: string,
-  images: TurnImage[] | undefined,
   env: {
     pending: boolean;
     hasRootDir: boolean;
@@ -6505,17 +6461,6 @@ export function turnStartRejection(
       providerString(provider, "noCredential", { model }) ??
       `No API key configured — paste your ${providerSpec(provider)?.label ?? "provider"} API key first.`;
     return { kind: "credential-unavailable", outcome: "stopped", reason };
-  }
-  // Only vision-capable models accept image content parts — DeepSeek 400s
-  // otherwise. The UI hides the affordance for non-vision models; this is
-  // the hard gate so a stale or forged request can't reach the API.
-  if (images && images.length > 0 && !modelAcceptsImageAttachments(model)) {
-    return {
-      kind: "images-need-vision",
-      outcome: "stopped",
-      reason:
-        "Images require a vision-capable model (gpt-*, Gemini, or DeepSeek V4.1 Flash). Switch models to attach images.",
-    };
   }
   return null;
 }
@@ -6831,7 +6776,7 @@ async function runAdversarialReview(
       parentTurn: ctx.turn,
       parentSignal: ctx.signal,
       inherited: subagentLoopOptionsFor(runtime.loop, tab),
-      acceptsImages: tab.toolset?.acceptsImages ?? modelAcceptsImageAttachments,
+      acceptsImages: tab.toolset?.acceptsImages ?? modelAcceptsImages,
     });
   } catch (err) {
     const message = messageOf(err);
@@ -8198,7 +8143,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     // whenever the current model runs, which is the normal case.
     adoptStartupBackup(tab);
     const modelUsable = currentModelRunsHere(tab);
-    const rejection = turnStartRejection(tab.currentModel, images, {
+    const rejection = turnStartRejection(tab.currentModel, {
       pending: tab.pending,
       hasRootDir: !!tab.rootDir,
       runtimeReady: !!tab.runtime,
@@ -8212,13 +8157,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
           tab,
           "turn.start.rejected",
           { reason: "credential-unavailable" },
-          "error",
-        );
-      } else if (rejection.kind === "images-need-vision") {
-        emitTabDiagnostic(
-          tab,
-          "turn.start.rejected",
-          { reason: "images-require-vision-model", imageCount: images?.length ?? 0 },
           "error",
         );
       }
@@ -9269,7 +9207,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       getSessionPlugins: () => readSessionCapabilities(tab).plugins,
       getSessionSkills: () => readSessionCapabilities(tab).skills,
       onCapabilitiesChanged: (kind, change) => refreshAfterCapabilityWrite(tab, kind, change),
-      acceptsImages: modelAcceptsImageAttachments,
+      acceptsImages: modelAcceptsImages,
       subagentsEnabled: readSessionCapabilities(tab).subagents,
       onJobsChanged: () => emitJobs(),
       onRulesChanged: () => emitSettingsToAllTabs(),
@@ -12233,11 +12171,10 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       void (async () => {
         let text = msg.text;
         let attachments = msg.images ? [...msg.images] : [];
-        // Vision-capable models accept image parts — auto-parse `@path`
-        // mentions of local images into vision attachments so typing or
-        // picking an image path just works. Other models never get image
-        // parts (runTurn gates).
-        if (modelAcceptsImageAttachments(tab.currentModel)) {
+        // Every model is assumed vision-capable — auto-parse `@path` mentions of
+        // local images into image attachments so typing or picking an image path
+        // just works.
+        if (modelAcceptsImages(tab.currentModel)) {
           const converted = await extractImageMentions(text, tab.rootDir);
           if (converted.attachments.length > 0) {
             text = converted.text;

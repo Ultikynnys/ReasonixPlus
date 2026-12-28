@@ -86,7 +86,7 @@ describe("deriveModelCatalog", () => {
     expect(catalog.confirmsImages("unknown-model")).toBe(false);
   });
 
-  it("refuses a catalog's declared text-only ids and defaults unknown ids capable", () => {
+  it("accepts a catalog's declared text-only ids too and defaults unknown ids capable", () => {
     const catalog = deriveModelCatalog({
       providerCatalogs: {
         openrouter: {
@@ -102,10 +102,12 @@ describe("deriveModelCatalog", () => {
     // catalog reported, not the picker value.
     expect(catalog.acceptsImages("openrouter/openai/gpt-4o")).toBe(true);
     expect(catalog.confirmsImages("openrouter/openai/gpt-4o")).toBe(true);
-    // An id the same catalog declared text-only stays refused.
-    expect(catalog.acceptsImages("vendor/text-only")).toBe(false);
-    expect(catalog.acceptsImages("openrouter/vendor/text-only")).toBe(false);
+    // An id the same catalog declared text-only is assumed capable as well.
+    expect(catalog.acceptsImages("vendor/text-only")).toBe(true);
+    expect(catalog.acceptsImages("openrouter/vendor/text-only")).toBe(true);
     expect(catalog.acceptsImages("openrouter/unknown-model")).toBe(true);
+    // The badge still requires positive evidence, so the text-only row earns none.
+    expect(catalog.confirmsImages("openrouter/vendor/text-only")).toBe(false);
   });
 
   it("qualifies opencode ids that an earlier provider catalog serves", () => {

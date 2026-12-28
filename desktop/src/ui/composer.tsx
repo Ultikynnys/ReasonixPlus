@@ -450,12 +450,10 @@ export function Composer({
   ollamaModelsError,
   ollamaHiddenCount,
   ollamaVisionModels,
-  ollamaTextOnlyModels,
   onRefreshOllamaModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
-  opencodeTextOnlyModels,
   onRefreshOpencodeModels,
   onRefreshProviderCatalogs,
   enabledModels,
@@ -537,12 +535,9 @@ export function Composer({
   onRefreshOllamaModels?: () => void;
   /** Prefixed vision-capable Ollama ids (`ollama/llava`) — shown as a badge. */
   ollamaVisionModels?: ReadonlySet<string>;
-  /** Prefixed text-only Ollama ids (`ollama/llama3.1`) — refused for images. */
-  ollamaTextOnlyModels?: ReadonlySet<string>;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
-  opencodeTextOnlyModels?: ReadonlySet<string>;
   /** False when free OpenCode ids cannot be served here, so the picker omits them. */
   freeTierReady?: boolean;
   /** Re-query the models.dev catalog when the picker opens (see `onRefreshOllamaModels`). */
@@ -572,7 +567,7 @@ export function Composer({
   /** Vision attachments queued for the next send (ChatGPT models only). */
   pendingImages?: { id: string; thumbnail: string; wire?: UserImageAttachment }[];
   onRemoveImage?: (id: string) => void;
-  /** True when the active model accepts image content (gpt-*). */
+  /** True when the active model accepts image content. */
   imageCapable?: boolean;
   /** Vision path for clipboard images — bytes downscaled and attached. */
   onPasteImage?: (file: File) => Promise<void>;
@@ -1161,11 +1156,9 @@ export function Composer({
     ollamaModelsError,
     ollamaHiddenCount,
     ollamaVisionModels,
-    ollamaTextOnlyModels,
     opencodeModels,
     opencodeModelsError,
     opencodeVisionModels,
-    opencodeTextOnlyModels,
     enabledModels,
     providerCatalogs,
     providerHints,
@@ -1574,11 +1567,9 @@ export function ModelList({
   ollamaModelsError,
   ollamaHiddenCount,
   ollamaVisionModels,
-  ollamaTextOnlyModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
-  opencodeTextOnlyModels,
   freeTierReady,
   enabledModels,
   providerCatalogs,
@@ -1597,11 +1588,9 @@ export function ModelList({
   ollamaModelsError?: string;
   ollamaHiddenCount?: number;
   ollamaVisionModels?: ReadonlySet<string>;
-  ollamaTextOnlyModels?: ReadonlySet<string>;
   opencodeModels?: string[];
   opencodeModelsError?: string;
   opencodeVisionModels?: ReadonlySet<string>;
-  opencodeTextOnlyModels?: ReadonlySet<string>;
   /** False when free OpenCode ids cannot be served here, so the picker omits them. */
   freeTierReady?: boolean;
   providerCatalogs?: Partial<Record<ProviderCatalogKey, ProviderCatalogView>>;
@@ -1620,8 +1609,6 @@ export function ModelList({
     opencodeModels,
     ollamaVisionModels,
     opencodeVisionModels,
-    ollamaTextOnlyModels,
-    opencodeTextOnlyModels,
     freeTierReady,
   });
   const ollamaGroup = Boolean(ollamaModels && ollamaModels.length > 0);

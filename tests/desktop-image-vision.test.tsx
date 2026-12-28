@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// The composer image gate follows the provider's own modality declaration:
-// capable models accept a pasted image without any allow-list entry, while a
-// model the catalog explicitly marks text-only still gets the refusal notice.
+// The composer image gate assumes every model can receive images, regardless of
+// a catalog's modality declaration.
 import { act, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,7 +97,7 @@ describe("desktop image capability gate", () => {
     expect(screen.queryByText(/can't receive images/)).toBeNull();
   });
 
-  it("refuses a pasted image for a model the catalog marks text-only", async () => {
+  it("accepts a pasted image even for a model the catalog marks text-only", async () => {
     render(<App />);
     await act(async () => {
       await Promise.resolve();
@@ -115,7 +114,27 @@ describe("desktop image capability gate", () => {
     pastePng(composer());
     await settle(80);
 
-    expect(document.querySelector(".composer-image")).toBeNull();
-    expect(screen.getByText(/can't receive images/)).toBeTruthy();
+    expect(document.querySelector(".composer-image")).toBeTruthy();
+    expect(screen.queryByText(/can't receive images/)).toBeNull();
+  });
+
+  it("accepts a pasted image for an Ollama model a probe marked text-only", async () => {
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await boot("ollama/deepseek-v4.1-flash:1214", {});
+    await feed({
+      type: "$ollama_models",
+      models: ["deepseek-v4.1-flash:1214"],
+      visionModels: [],
+      textOnlyModels: ["deepseek-v4.1-flash:1214"],
+    });
+
+    pastePng(composer());
+    await settle(80);
+
+    expect(document.querySelector(".composer-image")).toBeTruthy();
+    expect(screen.queryByText(/can't receive images/)).toBeNull();
   });
 });

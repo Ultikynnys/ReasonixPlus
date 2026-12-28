@@ -181,7 +181,7 @@ export async function buildCodeToolset(opts: CodeToolsetOpts): Promise<CodeTools
   registerTodoTool(tools);
   registerWaitTool(tools);
   // Keep the handler stable for the tab's lifetime: visibility is filtered per
-  // model by specsFor and the loop's dispatch gate refuses text-only models, so a
+  // model by specsFor and the loop's dispatch gate can refuse image tools, so a
   // switch after a see_image call was emitted still resolves the in-flight target.
   registerSeeImageTool(tools, { rootDir: opts.rootDir });
   // One options object feeds both capability modules: they read the same config, the same

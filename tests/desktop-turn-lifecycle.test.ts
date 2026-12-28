@@ -17,7 +17,6 @@ import {
   turnStartRejection,
   unsettledTurnNotice,
 } from "../src/cli/commands/desktop.js";
-import type { TurnImage } from "../src/types.js";
 
 const OPENAI_MODEL = "gate-test-openai";
 const UNCLASSIFIED_MODEL = "gate-test-model";
@@ -51,20 +50,21 @@ describe("turnStartRejection — pre-flight gate table", () => {
   };
 
   it("pending tab is aborted without a reason card", () => {
-    expect(turnStartRejection(UNCLASSIFIED_MODEL, undefined, { ...okEnv, pending: true })).toEqual({
+    expect(turnStartRejection(UNCLASSIFIED_MODEL, { ...okEnv, pending: true })).toEqual({
       kind: "pending-tab",
       outcome: "aborted",
     });
   });
 
   it("missing workspace root is aborted like a pending tab", () => {
-    expect(
-      turnStartRejection(UNCLASSIFIED_MODEL, undefined, { ...okEnv, hasRootDir: false }),
-    ).toEqual({ kind: "pending-tab", outcome: "aborted" });
+    expect(turnStartRejection(UNCLASSIFIED_MODEL, { ...okEnv, hasRootDir: false })).toEqual({
+      kind: "pending-tab",
+      outcome: "aborted",
+    });
   });
 
   it("runtime not ready stops the turn with a setup hint", () => {
-    const rejection = turnStartRejection(UNCLASSIFIED_MODEL, undefined, {
+    const rejection = turnStartRejection(UNCLASSIFIED_MODEL, {
       ...okEnv,
       runtimeReady: false,
     });
@@ -74,14 +74,14 @@ describe("turnStartRejection — pre-flight gate table", () => {
   });
 
   it("unusable model stops the turn with a provider-specific credential hint", () => {
-    const deepseek = turnStartRejection(UNCLASSIFIED_MODEL, undefined, {
+    const deepseek = turnStartRejection(UNCLASSIFIED_MODEL, {
       ...okEnv,
       modelUsable: false,
     });
     expect(deepseek?.kind).toBe("credential-unavailable");
     expect(deepseek?.reason).toContain("No API key configured");
 
-    const openai = turnStartRejection(OPENAI_MODEL, undefined, {
+    const openai = turnStartRejection(OPENAI_MODEL, {
       ...okEnv,
       modelUsable: false,
     });
@@ -89,21 +89,16 @@ describe("turnStartRejection — pre-flight gate table", () => {
     expect(openai?.reason).toContain("No OpenAI credential");
   });
 
-  it("images on a declared text-only model are rejected before reaching the API", () => {
-    const images: TurnImage[] = [{ url: "data:image/png;base64,AAAA" }];
-    const rejection = turnStartRejection(TEXT_ONLY_MODEL, images, okEnv);
-    expect(rejection?.kind).toBe("images-need-vision");
-    expect(rejection?.outcome).toBe("stopped");
-    expect(rejection?.reason).toContain("vision-capable");
+  it("a model a provider declared text-only passes the gate", () => {
+    expect(turnStartRejection(TEXT_ONLY_MODEL, okEnv)).toBeNull();
   });
 
-  it("images pass the gate for a model no provider marked text-only", () => {
-    const images: TurnImage[] = [{ url: "data:image/png;base64,AAAA" }];
-    expect(turnStartRejection(UNCLASSIFIED_MODEL, images, okEnv)).toBeNull();
+  it("an OpenAI model passes the gate", () => {
+    expect(turnStartRejection(OPENAI_MODEL, okEnv)).toBeNull();
   });
 
   it("a clean tab passes every gate", () => {
-    expect(turnStartRejection(UNCLASSIFIED_MODEL, undefined, okEnv)).toBeNull();
+    expect(turnStartRejection(UNCLASSIFIED_MODEL, okEnv)).toBeNull();
   });
 });
 

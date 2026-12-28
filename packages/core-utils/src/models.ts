@@ -313,34 +313,11 @@ const MODEL_SCHEME_PREFIXES: readonly string[] = providerSpecsInOrder().flatMap(
   spec.routing.modelScheme ? [spec.routing.modelScheme] : [],
 );
 
-/** Explicit text-only evidence accepted by `modelAcceptsImages`. */
-export interface ModelImageEvidence {
-  /** Wire ids a provider's own published catalog reported text-only, keyed by provider. */
-  textOnlyByProvider?: Partial<Record<ProviderID, ReadonlySet<string>>> | null;
-  /** Live catalog ids per provider, so a bare discovered-only id resolves to its owner. */
-  ownerHints?: ModelOwnerHints | null;
-  /** Raw `ollama/`-prefixed ids a runtime probe confirmed image-capable. */
-  ollamaVision?: ReadonlySet<string> | null;
-  /** Raw `ollama/`-prefixed ids a runtime probe confirmed text-only. */
-  ollamaTextOnly?: ReadonlySet<string> | null;
-}
-
-/** One provider's live discovery catalog, as image capability reads it. */
+/** One provider's live discovery catalog, as the vision badge reads it. */
 export interface ProviderImageCatalog {
   models?: readonly string[];
   visionModels?: readonly string[];
   textOnlyModels?: readonly string[];
-}
-
-export interface ModelImageEvidenceSources {
-  /** Discovery catalogs keyed by the provider id that owns them. */
-  providerCatalogs?: Partial<Record<ProviderID, ProviderImageCatalog>> | null;
-  /** OpenCode's synced catalog ids and its explicitly text-only subset. */
-  opencodeModels?: readonly string[] | null;
-  opencodeTextOnly?: ReadonlySet<string> | null;
-  /** Runtime-probed Ollama ids, prefixed with `ollama/`. */
-  ollamaVision?: ReadonlySet<string> | null;
-  ollamaTextOnly?: ReadonlySet<string> | null;
 }
 
 /** Image-capable ids every published catalog reported, unioned. Capability belongs
@@ -355,69 +332,11 @@ export function catalogVisionModelIds(
   return ids;
 }
 
-/** Assemble the evidence object every surface passes to `modelAcceptsImages`, so
- *  daemon gates and renderer affordances cannot drift apart. */
-export function modelImageEvidenceFromCatalogs(
-  sources: ModelImageEvidenceSources = {},
-): ModelImageEvidence {
-  const textOnlyByProvider: Partial<Record<ProviderID, ReadonlySet<string>>> = {};
-  const ownerHints: Record<string, readonly string[]> = {};
-  for (const [catalogId, catalog] of Object.entries(sources.providerCatalogs ?? {})) {
-    if (!catalog) continue;
-    const provider = providerSpec(catalogId)?.providerId ?? null;
-    if (!provider) continue;
-    const models = new Set(catalog.models ?? []);
-    for (const id of catalog.textOnlyModels ?? []) models.add(id);
-    if (models.size > 0) ownerHints[provider] = [...models];
-    if (catalog.textOnlyModels && catalog.textOnlyModels.length > 0) {
-      textOnlyByProvider[provider] = new Set(catalog.textOnlyModels);
-    }
-  }
-  const opencodeIds = new Set([
-    ...(sources.opencodeModels ?? []),
-    ...(sources.opencodeTextOnly ?? []),
-  ]);
-  if (opencodeIds.size > 0) ownerHints.opencode = [...opencodeIds];
-  if (sources.opencodeTextOnly && sources.opencodeTextOnly.size > 0) {
-    textOnlyByProvider.opencode = sources.opencodeTextOnly;
-  }
-  return {
-    textOnlyByProvider,
-    ownerHints,
-    ollamaVision: sources.ollamaVision,
-    ollamaTextOnly: sources.ollamaTextOnly,
-  };
-}
-
-/** True when a model can receive image attachments. Modern models are assumed
- *  image-capable; only explicit provider declarations and modality fields can
- *  refuse them. Drives the composer affordance, the @-mention conversion, the
- *  tool exposure gate and the images hard gate. */
-export function modelAcceptsImages(
-  model: string | undefined | null,
-  evidence: ModelImageEvidence = {},
-): boolean {
-  if (typeof model !== "string") return false;
-  const trimmed = model.trim();
-  if (!trimmed) return false;
-  const owner = modelOwnerProvider(trimmed, evidence.ownerHints ?? undefined);
-  // A runtime probe is direct evidence for the hosted copy and overrides
-  // static rules inherited from a model family.
-  if (owner === "ollama") {
-    if (evidence.ollamaVision?.has(trimmed)) return true;
-    if (evidence.ollamaTextOnly?.has(trimmed)) return false;
-  }
-  const wireId = stripProviderQualifier(trimmed);
-  const ownerRule = owner ? VISION_RULE_BY_PROVIDER.get(owner) : undefined;
-  const rules = owner ? (ownerRule ? [ownerRule] : []) : VISION_RULES;
-  const candidate = ownerRule?.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
-  for (const rule of rules) {
-    const ruleCandidate = rule.stripSchemeAndTag ? stripOllamaSchemeAndTag(trimmed) : wireId;
-    if (rule.textOnlyModels.has(ruleCandidate)) return false;
-    if (rule.textOnlyPatterns.some((pattern) => pattern.test(ruleCandidate))) return false;
-  }
-  if (owner && evidence.textOnlyByProvider?.[owner]?.has(candidate)) return false;
-  return true;
+/** True when a model can receive image attachments. Every model is assumed
+ *  image-capable; capability declarations and probes only feed the picker badge.
+ *  Drives the composer affordance, the @-mention conversion and tool exposure. */
+export function modelAcceptsImages(model: string | undefined | null): boolean {
+  return typeof model === "string" && model.trim().length > 0;
 }
 
 /** Positive image-capability evidence, used for the picker's vision badge.

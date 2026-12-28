@@ -33,7 +33,7 @@ export interface ProviderVisionSpec {
   models?: readonly string[];
   /** Regexes matched against the wire model id. */
   patterns?: readonly string[];
-  /** Model ids explicitly documented as text-only: the image gate refuses these. */
+  /** Model ids explicitly documented as text-only: excluded from the vision badge. */
   textOnlyModels?: readonly string[];
   /** Regexes matched against the wire model id for explicit text-only models. */
   textOnlyPatterns?: readonly string[];

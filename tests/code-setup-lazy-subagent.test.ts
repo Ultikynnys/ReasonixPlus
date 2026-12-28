@@ -61,11 +61,11 @@ describe("buildCodeToolset", () => {
     await toolset.jobs.shutdown();
   });
 
-  it("defaults see_image visibility to the shared declared-capability predicate", async () => {
+  it("defaults see_image visibility to the shared image-capable predicate", async () => {
     const toolset = await buildCodeToolset({ rootDir: tmpRoot, configPath: cfgPath });
     const names = (model: string) => toolset.specsFor(model).map((spec) => spec.function.name);
 
-    expect(names("glm-5.3")).not.toContain("see_image");
+    expect(names("glm-5.3")).toContain("see_image");
     expect(names("unknown-model")).toContain("see_image");
     await toolset.jobs.shutdown();
   });

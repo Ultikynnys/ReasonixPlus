@@ -15,7 +15,6 @@ import {
   modelAcceptsAudioVideo,
   modelAcceptsImages,
   modelDisplayLabel,
-  modelImageEvidenceFromCatalogs,
   sanitizeFilename,
 } from "@reasonix/core-utils";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -3699,8 +3698,6 @@ interface TabRuntimeProps {
   /** Prefixed vision-capable Ollama model ids (`ollama/llava`) confirmed by the
    *  daemon — shown as the picker's vision badge. */
   ollamaVisionModels: ReadonlySet<string>;
-  /** Prefixed text-only Ollama model ids refused for image attachments. */
-  ollamaTextOnlyModels: ReadonlySet<string>;
   /** Re-query the app-global Ollama catalog. Both model surfaces call it when they
    *  open, so the list is current without a refresh button. */
   onRefreshOllamaModels: () => void;
@@ -3708,7 +3705,6 @@ interface TabRuntimeProps {
   opencodeModels: string[];
   opencodeModelsError: string | null;
   opencodeVisionModels: ReadonlySet<string>;
-  opencodeTextOnlyModels: ReadonlySet<string>;
   /** Whether the free tier can be served right now, reported with the catalog. */
   freeTierStatus: FreeTierStatus | null;
   onRefreshOpencodeModels: () => void;
@@ -3778,12 +3774,10 @@ const TabRuntime = memo(function TabRuntime({
   ollamaPlan,
   ollamaHiddenCount,
   ollamaVisionModels,
-  ollamaTextOnlyModels,
   onRefreshOllamaModels,
   opencodeModels,
   opencodeModelsError,
   opencodeVisionModels,
-  opencodeTextOnlyModels,
   freeTierStatus,
   onRefreshOpencodeModels,
   onRefreshProviderCatalogs,
@@ -4332,31 +4326,11 @@ const TabRuntime = memo(function TabRuntime({
   );
   useSidecarSync(state.currentSession, eventsSync, sendRpc);
 
-  // Vision attachments (gpt-* + DeepSeek vision models): paste carries bytes
-  // from the webview; picked/dropped files ship a path the daemon reads.
-  // Pending images render as thumbnails above the composer until send.
-  // Capability follows the SELECTED model (settings.model, mirrored from the
-  // daemon's $settings): the top-level state.model only updates when a turn
-  // starts, so right after a switch to a vision model it still reports the
-  // previous model and would misroute pastes to the non-vision path.
-  const imageEvidence = useMemo(
-    () =>
-      modelImageEvidenceFromCatalogs({
-        providerCatalogs: state.settings?.providerCatalogs,
-        opencodeModels,
-        opencodeTextOnly: opencodeTextOnlyModels,
-        ollamaVision: ollamaVisionModels,
-        ollamaTextOnly: ollamaTextOnlyModels,
-      }),
-    [
-      state.settings?.providerCatalogs,
-      opencodeModels,
-      opencodeTextOnlyModels,
-      ollamaVisionModels,
-      ollamaTextOnlyModels,
-    ],
-  );
-  const imageCapable = modelAcceptsImages(state.settings?.model, imageEvidence);
+  // Image attachments: paste carries bytes from the webview; picked/dropped
+  // files ship a path the daemon reads. Pending images render as thumbnails
+  // above the composer until send. Capability follows the SELECTED model
+  // (settings.model, mirrored from the daemon's $settings).
+  const imageCapable = modelAcceptsImages(state.settings?.model);
   /** The quick send the composer marks: the persisted default, resolved so an
    *  unset or stale id still lands on Proceed. */
   const activeQuickSend = resolveActiveQuickSend(
@@ -4472,8 +4446,6 @@ const TabRuntime = memo(function TabRuntime({
           delete document.body.dataset.dragOver;
           const paths = event.payload.paths ?? [];
           if (paths.length === 0) return;
-          const imageCapable = modelAcceptsImages(state.settings?.model, imageEvidence);
-          const mediaCapable = modelAcceptsAudioVideo(state.settings?.model);
           const imagePaths = imageCapable ? paths.filter(isImagePath) : [];
           const mediaPaths = mediaCapable
             ? paths.filter((p) => !isImagePath(p) && mediaKindForPath(p) !== undefined)
@@ -4504,10 +4476,10 @@ const TabRuntime = memo(function TabRuntime({
     };
   }, [
     state.settings?.workspaceDir,
-    state.settings?.model,
+    imageCapable,
+    mediaCapable,
     attachPickedImage,
     attachPickedMedia,
-    imageEvidence,
   ]);
 
   // A fold is a busy stretch the daemon runs without a turn of its own. Its
@@ -5685,11 +5657,9 @@ const TabRuntime = memo(function TabRuntime({
                 ollamaModelsError={ollamaModelsError ?? undefined}
                 ollamaHiddenCount={ollamaHiddenCount}
                 ollamaVisionModels={ollamaVisionModels}
-                ollamaTextOnlyModels={ollamaTextOnlyModels}
                 opencodeModels={opencodeModels}
                 opencodeModelsError={opencodeModelsError ?? undefined}
                 opencodeVisionModels={opencodeVisionModels}
-                opencodeTextOnlyModels={opencodeTextOnlyModels}
                 freeTierReady={freeTierStatus ? freeTierStatus.ready : undefined}
                 enabledModels={state.settings?.enabledModels}
                 providerCatalogs={state.settings?.providerCatalogs}
@@ -5875,12 +5845,10 @@ const TabRuntime = memo(function TabRuntime({
             ollamaPlan={ollamaPlan ?? undefined}
             ollamaHiddenCount={ollamaHiddenCount}
             ollamaVisionModels={ollamaVisionModels}
-            ollamaTextOnlyModels={ollamaTextOnlyModels}
             onRefreshOllamaModels={onRefreshOllamaModels}
             opencodeModels={opencodeModels}
             opencodeModelsError={opencodeModelsError ?? undefined}
             opencodeVisionModels={opencodeVisionModels}
-            opencodeTextOnlyModels={opencodeTextOnlyModels}
             freeTierStatus={freeTierStatus}
             bunInstall={state.bunInstall}
             onInstallBun={installBun}
@@ -6764,15 +6732,12 @@ export function App() {
     models: string[];
     /** Prefixed vision-capable ids (`ollama/llava`) confirmed by the daemon. */
     visionModels: Set<string>;
-    /** Prefixed text-only ids (`ollama/llama3.1`) confirmed by the daemon. */
-    textOnlyModels: Set<string>;
     error: string | null;
     plan: string | null;
     hiddenCount: number;
   }>({
     models: [],
     visionModels: new Set(),
-    textOnlyModels: new Set(),
     error: null,
     plan: null,
     hiddenCount: 0,
@@ -6780,13 +6745,11 @@ export function App() {
   const [opencodeCatalog, setOpencodeCatalog] = useState<{
     models: string[];
     visionModels: Set<string>;
-    textOnlyModels: Set<string>;
     error: string | null;
     freeTier: FreeTierStatus | null;
   }>({
     models: [],
     visionModels: new Set(),
-    textOnlyModels: new Set(),
     error: null,
     freeTier: null,
   });
@@ -7556,10 +7519,6 @@ export function App() {
                     keepPrevious && prev.visionModels.size > 0
                       ? prev.visionModels
                       : new Set((ev.visionModels ?? []).map((id) => `ollama/${id}`)),
-                  textOnlyModels:
-                    keepPrevious && prev.textOnlyModels.size > 0
-                      ? prev.textOnlyModels
-                      : new Set((ev.textOnlyModels ?? []).map((id) => `ollama/${id}`)),
                   error: ev.error ?? null,
                   plan: keepPrevious ? (ev.plan ?? prev.plan) : (ev.plan ?? null),
                   hiddenCount: keepPrevious
@@ -7574,7 +7533,6 @@ export function App() {
               setOpencodeCatalog({
                 models: ev.models,
                 visionModels: new Set(ev.visionModels ?? []),
-                textOnlyModels: new Set(ev.textOnlyModels ?? []),
                 error: ev.error ?? null,
                 freeTier: ev.freeTier ?? null,
               });
@@ -7992,12 +7950,10 @@ export function App() {
           ollamaPlan={ollamaCatalog.plan}
           ollamaHiddenCount={ollamaCatalog.hiddenCount}
           ollamaVisionModels={ollamaCatalog.visionModels}
-          ollamaTextOnlyModels={ollamaCatalog.textOnlyModels}
           onRefreshOllamaModels={requestOllamaModels}
           opencodeModels={opencodeCatalog.models}
           opencodeModelsError={opencodeCatalog.error}
           opencodeVisionModels={opencodeCatalog.visionModels}
-          opencodeTextOnlyModels={opencodeCatalog.textOnlyModels}
           freeTierStatus={opencodeCatalog.freeTier}
           onRefreshOpencodeModels={requestOpencodeModels}
           onRefreshProviderCatalogs={requestProviderCatalogs}

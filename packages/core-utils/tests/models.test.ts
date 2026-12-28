@@ -15,7 +15,6 @@ import {
   modelConfirmsImages,
   modelDisplayLabel,
   modelDisplayName,
-  modelImageEvidenceFromCatalogs,
   modelOwnerProvider,
   modelProviderTag,
   modelWireName,
@@ -59,37 +58,26 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("gpt-5.6-luna")).toBe(true);
   });
 
-  it("assumes Ollama models are image-capable unless a rule or probe says text-only", () => {
+  it("assumes every Ollama model is image-capable regardless of rules or probes", () => {
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash")).toBe(true);
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:cloud")).toBe(true);
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:q4_K_M")).toBe(true);
     expect(modelAcceptsImages("ollama/llava")).toBe(true);
     expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(true);
-    // The inherited DeepSeek rule still names this build text-only, unless the
-    // runtime probe proves the hosted copy differs.
-    expect(modelAcceptsImages("ollama/deepseek-v4-pro")).toBe(false);
-    expect(
-      modelAcceptsImages("ollama/deepseek-v4-pro", {
-        ollamaVision: new Set(["ollama/deepseek-v4-pro"]),
-      }),
-    ).toBe(true);
-    expect(
-      modelAcceptsImages("ollama/llama3.1:latest", {
-        ollamaTextOnly: new Set(["ollama/llama3.1:latest"]),
-      }),
-    ).toBe(false);
+    expect(modelAcceptsImages("ollama/deepseek-v4-pro")).toBe(true);
+    expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:1214")).toBe(true);
   });
 
-  it("accepts DeepSeek, Z.AI, and OpenCode vision models", () => {
+  it("accepts DeepSeek, Z.AI, and OpenCode models", () => {
     expect(modelAcceptsImages("deepseek-flash")).toBe(true);
     expect(modelAcceptsImages("deepseek-v4-flash")).toBe(true);
     expect(modelAcceptsImages("deepseek-v4-flash-vision-exp")).toBe(true);
     expect(modelAcceptsImages("glm-5.3-flash")).toBe(true);
     expect(modelAcceptsImages("glm-4.6v")).toBe(true);
-    expect(modelAcceptsImages("glm-5.3")).toBe(false);
+    expect(modelAcceptsImages("glm-5.3")).toBe(true);
     expect(modelAcceptsImages("mimo-v2.5-free")).toBe(true);
     expect(modelAcceptsImages("muse-spark-1.3-contributor-free")).toBe(true);
-    expect(modelAcceptsImages("big-pickle")).toBe(false);
+    expect(modelAcceptsImages("big-pickle")).toBe(true);
   });
 
   it("carries DeepSeek's vision to an alias or variant of the same build", () => {
@@ -99,18 +87,17 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("deepseek-v4.1-flash-ultraspeed")).toBe(true);
     expect(modelAcceptsImages("experiential/deepseek-v4.1-flash-1017")).toBe(true);
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash-turbo:cloud")).toBe(true);
-    // A near miss is not the family: the Pro and retired text lines stay text-only.
-    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(false);
-    expect(modelAcceptsImages("deepseek-chat")).toBe(false);
-    expect(modelAcceptsImages("deepseek-reasoner")).toBe(false);
-    expect(modelAcceptsImages("deepseek-v4-flashlite")).toBe(false);
+    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(true);
+    expect(modelAcceptsImages("deepseek-chat")).toBe(true);
+    expect(modelAcceptsImages("deepseek-reasoner")).toBe(true);
+    expect(modelAcceptsImages("deepseek-v4-flashlite")).toBe(true);
   });
 
-  it("accepts MiMo's V2.6 multimodal models and rejects its text-only ids", () => {
+  it("accepts MiMo's V2.6 multimodal models and its text-only ids alike", () => {
     expect(modelAcceptsImages("mimo-v2.6-pro")).toBe(true);
     expect(modelAcceptsImages("mimo-v2.6-flash")).toBe(true);
-    expect(modelAcceptsImages("mimo-v2.5-pro")).toBe(false);
-    expect(modelAcceptsImages("mimo-v2.5")).toBe(false);
+    expect(modelAcceptsImages("mimo-v2.5-pro")).toBe(true);
+    expect(modelAcceptsImages("mimo-v2.5")).toBe(true);
   });
 
   it("recognizes Gemini API image models", () => {
@@ -118,11 +105,11 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages("gemini-2.5-pro")).toBe(true);
   });
 
-  it("refuses explicitly text-only ids and assumes unknown models are capable", () => {
-    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(false);
-    expect(modelAcceptsImages("deepseek-chat")).toBe(false);
-    expect(modelAcceptsImages("glm-5.3")).toBe(false);
-    expect(modelAcceptsImages("big-pickle")).toBe(false);
+  it("assumes every non-blank model id is image-capable", () => {
+    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(true);
+    expect(modelAcceptsImages("deepseek-chat")).toBe(true);
+    expect(modelAcceptsImages("glm-5.3")).toBe(true);
+    expect(modelAcceptsImages("big-pickle")).toBe(true);
     expect(modelAcceptsImages("made-up")).toBe(true);
   });
 
@@ -131,51 +118,25 @@ describe("modelAcceptsImages", () => {
     expect(modelAcceptsImages(undefined)).toBe(false);
     expect(modelAcceptsImages("")).toBe(false);
     expect(modelAcceptsImages("   ")).toBe(false);
-    expect(modelAcceptsImages(" glm-5.3 ")).toBe(false);
+    expect(modelAcceptsImages(" glm-5.3 ")).toBe(true);
     expect(modelAcceptsImages(" deepseek-v4-flash ")).toBe(true);
     expect(modelConfirmsImages(" ")).toBe(false);
     expect(modelConfirmsImages(" gpt-5.6-sol ")).toBe(true);
   });
 
-  it("builds one evidence object from provider catalogs, OpenCode, and Ollama probes", () => {
-    const evidence = modelImageEvidenceFromCatalogs({
-      providerCatalogs: {
-        synthetic: {
-          models: [
-            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
-            "hf:zai-org/GLM-4.7-Flash",
-          ],
-          visionModels: ["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"],
-          textOnlyModels: ["hf:zai-org/GLM-4.7-Flash"],
-        },
-      },
-      opencodeModels: ["dynamic-free"],
-      opencodeTextOnly: new Set(["big-pickle"]),
-      ollamaVision: new Set(["ollama/llava"]),
-      ollamaTextOnly: new Set(["ollama/llama3.1:latest"]),
-    });
-
-    expect(evidence.ownerHints?.synthetic).toContain("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214");
-    expect(evidence.textOnlyByProvider?.synthetic?.has("hf:zai-org/GLM-4.7-Flash")).toBe(true);
-    expect(evidence.ownerHints?.opencode).toEqual(["dynamic-free", "big-pickle"]);
-    expect(evidence.textOnlyByProvider?.opencode?.has("big-pickle")).toBe(true);
-    expect(evidence.ollamaVision?.has("ollama/llava")).toBe(true);
-    expect(evidence.ollamaTextOnly?.has("ollama/llama3.1:latest")).toBe(true);
-    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash", evidence)).toBe(false);
-    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence)).toBe(true);
-
-    const textOnlyOnly = modelImageEvidenceFromCatalogs({
-      providerCatalogs: { synthetic: { textOnlyModels: ["synthetic-text-only"] } },
-      opencodeTextOnly: new Set(["opencode-text-only"]),
-    });
-    expect(modelAcceptsImages("synthetic-text-only", textOnlyOnly)).toBe(false);
-    expect(modelAcceptsImages("opencode-text-only", textOnlyOnly)).toBe(false);
-
+  it("unions image-capable ids across published catalogs", () => {
     const visionIds = catalogVisionModelIds({
-      synthetic: { visionModels: ["one"] },
+      synthetic: {
+        models: ["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", "hf:zai-org/GLM-4.7-Flash"],
+        visionModels: ["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+        textOnlyModels: ["hf:zai-org/GLM-4.7-Flash"],
+      },
       openrouter: { visionModels: ["two", "one"] },
+      opencode: { visionModels: ["one"] },
     });
-    expect([...visionIds]).toEqual(["one", "two"]);
+    expect([...visionIds]).toEqual(["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", "two", "one"]);
+    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash")).toBe(true);
+    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe(true);
   });
 
   it("confirms an Ollama model only when the probe or family rule says so", () => {
@@ -189,39 +150,23 @@ describe("modelAcceptsImages", () => {
   it("does not confirm an unknown Ollama model, though the gate accepts it", () => {
     expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(true);
     expect(modelConfirmsImages("ollama/llama3.1:latest")).toBe(false);
-    expect(modelAcceptsImages("ollama/llama3.1:latest", { ollamaTextOnly: new Set(["ollama/llama3.1:latest"]) })).toBe(false);
   });
 
-  it("applies Ollama probe evidence only to Ollama ids", () => {
-    const evidence = { ollamaVision: new Set(["ollama/llava", "gpt-5.6-sol"]) };
-    expect(modelAcceptsImages("gpt-5.6-sol", evidence)).toBe(true);
-    expect(modelAcceptsImages("deepseek-v4-flash-vision-exp", evidence)).toBe(true);
+  it("accepts Ollama ids whether or not the probe reported vision", () => {
+    expect(modelAcceptsImages("ollama/llava")).toBe(true);
+    expect(modelAcceptsImages("ollama/llama3.1:latest")).toBe(true);
+    expect(modelAcceptsImages("gpt-5.6-sol")).toBe(true);
   });
 
-  it("accepts Synthetic's DeepSeek Flash 1214 and refuses its catalog text-only models", () => {
-    const evidence = {
-      textOnlyByProvider: { synthetic: new Set(["hf:zai-org/GLM-4.7-Flash"]) },
-      ownerHints: {
-        synthetic: [
-          "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
-          "hf:zai-org/GLM-4.7-Flash",
-        ],
-      },
-    };
-    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence)).toBe(true);
-    expect(
-      modelAcceptsImages("synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214", evidence),
-    ).toBe(true);
-    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash", evidence)).toBe(false);
+  it("accepts Synthetic's DeepSeek Flash 1214 and its catalog text-only models", () => {
+    expect(modelAcceptsImages("hf:deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe(true);
+    expect(modelAcceptsImages("synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe(true);
+    expect(modelAcceptsImages("hf:zai-org/GLM-4.7-Flash")).toBe(true);
   });
 
-  it("keeps provider-specific text-only evidence from blocking another provider's id", () => {
-    const evidence = {
-      textOnlyByProvider: { opencode: new Set(["deepseek-v4.1-flash"]) },
-      ownerHints: { opencode: ["deepseek-v4.1-flash"] },
-    };
-    expect(modelAcceptsImages("opencode/deepseek-v4.1-flash", evidence)).toBe(false);
-    expect(modelAcceptsImages("deepseek/deepseek-v4.1-flash", evidence)).toBe(true);
+  it("accepts qualified ids regardless of the provider prefix", () => {
+    expect(modelAcceptsImages("opencode/deepseek-v4.1-flash")).toBe(true);
+    expect(modelAcceptsImages("deepseek/deepseek-v4.1-flash")).toBe(true);
   });
 });
 
@@ -483,11 +428,11 @@ describe("stripProviderQualifier", () => {
 });
 
 describe("capability predicates on qualified references", () => {
-  it("refuses declared text-only ids on qualified references", () => {
+  it("assumes qualified references are image-capable too", () => {
     expect(modelAcceptsImages("opencode/mimo-v2.6-pro")).toBe(true);
     expect(modelAcceptsImages("opencode/mimo-v2.5-free")).toBe(true);
     expect(modelAcceptsImages("mimo/mimo-v2.6-pro")).toBe(true);
-    expect(modelAcceptsImages("opencode/big-pickle")).toBe(false);
+    expect(modelAcceptsImages("opencode/big-pickle")).toBe(true);
   });
 
   it("modelAcceptsAudioVideo matches the wire id", () => {
@@ -499,17 +444,13 @@ describe("capability predicates on qualified references", () => {
     const vision = new Set(["ollama/llava"]);
     expect(modelConfirmsImages("ollama/llava", vision)).toBe(true);
     expect(modelConfirmsImages("ollama/llava")).toBe(false);
-    expect(modelAcceptsImages("ollama/llava", { ollamaVision: vision })).toBe(true);
+    expect(modelAcceptsImages("ollama/llava")).toBe(true);
   });
 
-  it("takes text-only capability from a provider catalog's own modality field", () => {
-    const evidence = {
-      textOnlyByProvider: { openrouter: new Set(["vendor/text-only:free"]) },
-      ownerHints: { openrouter: ["vendor/text-only:free", "openai/gpt-4o"] },
-    };
-    expect(modelAcceptsImages("openrouter/openai/gpt-4o", evidence)).toBe(true);
-    expect(modelAcceptsImages("openrouter/vendor/text-only:free", evidence)).toBe(false);
-    expect(modelAcceptsImages("vendor/text-only:free", evidence)).toBe(false);
-    expect(modelAcceptsImages("openrouter/unknown-model", evidence)).toBe(true);
+  it("ignores a provider catalog's own modality field for the image gate", () => {
+    expect(modelAcceptsImages("openrouter/openai/gpt-4o")).toBe(true);
+    expect(modelAcceptsImages("openrouter/vendor/text-only:free")).toBe(true);
+    expect(modelAcceptsImages("vendor/text-only:free")).toBe(true);
+    expect(modelAcceptsImages("openrouter/unknown-model")).toBe(true);
   });
 });

@@ -3,10 +3,9 @@ import {
   PROVIDER_MODEL_PRECEDENCE,
   type ProviderID,
   type ProviderSpec,
-  catalogVisionModelIds as catalogVisionIds,
+  catalogVisionModelIds,
   modelAcceptsImages,
   modelConfirmsImages,
-  modelImageEvidenceFromCatalogs,
   providerSpec,
   providerSpecsInOrder,
   providerStaticModelClaims,
@@ -59,8 +58,6 @@ export interface ModelCatalogOptions {
   freeTierReady?: boolean;
   ollamaVisionModels?: ReadonlySet<string>;
   opencodeVisionModels?: ReadonlySet<string>;
-  ollamaTextOnlyModels?: ReadonlySet<string>;
-  opencodeTextOnlyModels?: ReadonlySet<string>;
 }
 
 export interface ModelCatalogView {
@@ -204,23 +201,14 @@ export function deriveModelCatalog(options: ModelCatalogOptions): ModelCatalogVi
     key: entry.key,
     models: distinctModels(entry.spec),
   }));
-  // Built once: a provider card asks `acceptsImages` for every row it renders, and
-  // OpenRouter's catalog alone is several hundred ids.
-  const visionModelIds = catalogVisionIds(options.providerCatalogs);
-  const evidence = modelImageEvidenceFromCatalogs({
-    providerCatalogs: options.providerCatalogs,
-    opencodeModels,
-    opencodeTextOnly: options.opencodeTextOnlyModels,
-    ollamaVision: options.ollamaVisionModels,
-    ollamaTextOnly: options.ollamaTextOnlyModels,
-  });
-  const acceptsImages = (model: string | undefined | null) => modelAcceptsImages(model, evidence);
+  // Built once: a provider card asks `confirmsImages` for every row it renders,
+  // and OpenRouter's catalog alone is several hundred ids.
+  const visionModelIds = catalogVisionModelIds(options.providerCatalogs);
 
   return {
     groups,
-    acceptsImages,
+    acceptsImages: modelAcceptsImages,
     confirmsImages: (model) =>
-      acceptsImages(model) &&
       modelConfirmsImages(
         model,
         options.ollamaVisionModels,
@@ -249,18 +237,4 @@ export function modelProviderHints(sources: {
   }
   add("opencode", sources.opencodeModels);
   return hints;
-}
-
-/** Text-only ids every published catalog reported, keyed by provider. */
-export function catalogTextOnlyByProvider(
-  catalogs: Partial<Record<ProviderCatalogKey, ProviderCatalogView>> | undefined,
-): Partial<Record<ProviderCatalogKey, ReadonlySet<string>>> {
-  return modelImageEvidenceFromCatalogs({ providerCatalogs: catalogs }).textOnlyByProvider ?? {};
-}
-
-/** Image-capable ids every published catalog reported, unioned. */
-export function catalogVisionModelIds(
-  catalogs: Partial<Record<ProviderCatalogKey, ProviderCatalogView>> | undefined,
-): ReadonlySet<string> {
-  return catalogVisionIds(catalogs);
 }

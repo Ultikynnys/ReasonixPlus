@@ -459,12 +459,12 @@ describe("vision rules", () => {
     expect(modelAcceptsImages("ollama/deepseek-v4.1-flash:cloud")).toBe(true);
   });
 
-  it("assumes unknown ids are capable and refuses declared text-only ids", () => {
+  it("assumes every listed or unknown id is capable, including declared text-only ids", () => {
     expect(modelAcceptsImages("gpt-6-luna")).toBe(true);
     expect(modelAcceptsImages("glm-4.6v")).toBe(true);
     expect(modelAcceptsImages("some-unlisted-model")).toBe(true);
-    expect(modelAcceptsImages("glm-5.3")).toBe(false);
-    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(false);
+    expect(modelAcceptsImages("glm-5.3")).toBe(true);
+    expect(modelAcceptsImages("deepseek-v4-pro")).toBe(true);
     expect(modelConfirmsImages("some-unlisted-model")).toBe(false);
   });
 });
