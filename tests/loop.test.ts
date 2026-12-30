@@ -620,7 +620,15 @@ describe("CacheFirstLoop (non-streaming)", () => {
 
     expect(seen).toEqual(["one", "two"]);
     expect(toolResults).toHaveLength(3);
-    expect(JSON.parse(toolResults[2]!).error).toBe("rate_limited");
+    expect(
+      toolResults.some((result) => {
+        try {
+          return JSON.parse(result).error === "rate_limited";
+        } catch {
+          return false;
+        }
+      }),
+    ).toBe(true);
     expect(warnings.filter((content) => content.includes("rate-limited"))).toHaveLength(1);
   });
 
@@ -2351,21 +2359,29 @@ describe("CacheFirstLoop (streaming) — tool_call_delta emission", () => {
       expect(elapsed).toBeGreaterThan(220);
     });
 
-    it("tool yields land in declared order even when later calls finish first", async () => {
+    it("streams each tool result as soon as it settles, without waiting for siblings", async () => {
       const client = makeClient([
         makeMultiToolResponse([
-          { name: "delayed", args: '{"id":"a","ms":120}' },
-          { name: "delayed", args: '{"id":"b","ms":20}' },
-          { name: "delayed", args: '{"id":"c","ms":60}' },
+          { name: "gated", args: '{"id":"a"}' },
+          { name: "gated", args: '{"id":"b"}' },
+          { name: "gated", args: '{"id":"c"}' },
         ]),
         { content: "ok" },
       ]);
+      const gates = new Map<string, { promise: Promise<void>; release: () => void }>();
+      for (const id of ["a", "b", "c"]) {
+        let release = () => {};
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        gates.set(id, { promise, release });
+      }
       const tools = new ToolRegistry();
       tools.register({
-        name: "delayed",
+        name: "gated",
         parallelSafe: true,
-        fn: async (args: { id: string; ms: number }) => {
-          await new Promise((r) => setTimeout(r, args.ms));
+        fn: async (args: { id: string }) => {
+          await gates.get(args.id)!.promise;
           return args.id;
         },
       });
@@ -2376,11 +2392,37 @@ describe("CacheFirstLoop (streaming) — tool_call_delta emission", () => {
         stream: false,
       });
 
-      const order: string[] = [];
-      for await (const ev of loop.step("go")) {
-        if (ev.role === "tool") order.push(ev.content);
+      const iterator = loop.step("go")[Symbol.asyncIterator]();
+      // All three calls are announced before the wave starts dispatching.
+      let announced = 0;
+      while (announced < 3) {
+        const next = await iterator.next();
+        expect(next.done).toBe(false);
+        expect(next.value.role).not.toBe("tool");
+        if (next.value.role === "tool_start") announced += 1;
       }
-      expect(order).toEqual(["a", "b", "c"]);
+
+      // Finish the calls out of declared order: each result must surface as soon
+      // as its own call settles, while the other calls are still running.
+      const first = iterator.next();
+      gates.get("b")!.release();
+      const b = await first;
+      expect(b.value.role).toBe("tool");
+      expect(b.value.content).toBe("b");
+
+      const second = iterator.next();
+      gates.get("c")!.release();
+      const c = await second;
+      expect(c.value.content).toBe("c");
+
+      const third = iterator.next();
+      gates.get("a")!.release();
+      const a = await third;
+      expect(a.value.content).toBe("a");
+
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+        expect(next.value.role).not.toBe("tool");
+      }
     });
 
     it("REASONIX_TOOL_DISPATCH=serial forces serial dispatch", async () => {

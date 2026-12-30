@@ -62,6 +62,9 @@ const MAX_LABEL = 160;
 
 const clampLabel = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, MAX_LABEL);
 
+const nonBlank = (text: string | undefined): string | undefined =>
+  text && text.trim() !== "" ? text : undefined;
+
 const stampOf = (record: TranscriptRecord): number | null => {
   const { ts } = record;
   return typeof ts === "number" && Number.isFinite(ts) ? ts : null;
@@ -184,6 +187,8 @@ export function EventsPanel({ messages, events, onJump }: EventsPanelProps) {
             // build can carry both, so this is derived from the data, not trusted.
             const labelShown =
               event.body === event.label || (event.options?.includes(event.label) ?? false);
+            const taskText = nonBlank(event.detail);
+            const answerText = nonBlank(event.result);
             const row = (
               <>
                 <span className="ctx-evt-time">{clock}</span>
@@ -230,58 +235,96 @@ export function EventsPanel({ messages, events, onJump }: EventsPanelProps) {
                 </div>
                 {expanded ? (
                   <div className="ctx-evt-body">
-                    <div className="ctx-evt-line">
-                      <span className="ctx-evt-key">{t("contextPanel.eventsKindColumn")}</span>
-                      <span>{kindLabel(event.kind)}</span>
-                    </div>
-                    {event.outcome ? (
-                      <div className="ctx-evt-line">
-                        <span className="ctx-evt-key">{t("contextPanel.eventsOutcomeColumn")}</span>
-                        <span>{outcomeLabel(event.outcome)}</span>
-                      </div>
-                    ) : null}
-                    <div className="ctx-evt-line">
-                      <span className="ctx-evt-key">{t("contextPanel.eventsWhenColumn")}</span>
-                      <span>{clockLabel(event.ts, true)}</span>
-                    </div>
-                    {event.turn > 0 ? (
-                      <div className="ctx-evt-line">
-                        <span className="ctx-evt-key">{t("contextPanel.eventsTurnColumn")}</span>
-                        <span>{t("contextPanel.eventsTurnValue", { turn: event.turn })}</span>
-                      </div>
-                    ) : null}
-                    {event.detail ? <p className="ctx-evt-detail">{event.detail}</p> : null}
-                    {event.result ? (
-                      <div className="ctx-evt-result">
-                        <span className="ctx-evt-key">{t("contextPanel.eventsResult")}</span>
-                        <p className="ctx-evt-detail">{event.result}</p>
-                      </div>
-                    ) : null}
-                    {event.body ? <p className="ctx-evt-detail">{event.body}</p> : null}
-                    {event.steps ? (
-                      <ol className="ctx-evt-steps" aria-label={t("contextPanel.eventsSteps")}>
-                        {event.steps.map((step, index) => (
-                          <li key={`${index}-${step}`}>{step}</li>
+                    {event.kind === "subagent" ? (
+                      <div className="ctx-evt-subagent">
+                        {[
+                          {
+                            id: "task",
+                            title: t("cards.subagentSectionTask"),
+                            text: taskText,
+                            empty: t("cards.subagentNoTask"),
+                          },
+                          {
+                            id: "answer",
+                            title: t("cards.subagentSectionAnswer"),
+                            text: answerText,
+                            empty: t("cards.subagentNoAnswer"),
+                          },
+                        ].map((section) => (
+                          <section className="ctx-evt-section" key={section.id}>
+                            <div className="ctx-evt-section-title">{section.title}</div>
+                            <p
+                              className="ctx-evt-prose"
+                              data-empty={section.text ? undefined : "true"}
+                            >
+                              {section.text || section.empty}
+                            </p>
+                          </section>
                         ))}
-                      </ol>
-                    ) : null}
-                    {event.options ? (
-                      <ul className="ctx-evt-options" aria-label={t("contextPanel.eventsOptions")}>
-                        {event.options.map((option, index) => (
-                          <li
-                            key={`${index}-${option}`}
-                            // Only a "pick" chose one of the offered options; a
-                            // typed answer or a cancel matches none of them.
-                            data-picked={event.outcome === "pick" && option === event.label}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="ctx-evt-line">
+                          <span className="ctx-evt-key">{t("contextPanel.eventsKindColumn")}</span>
+                          <span>{kindLabel(event.kind)}</span>
+                        </div>
+                        {event.outcome ? (
+                          <div className="ctx-evt-line">
+                            <span className="ctx-evt-key">
+                              {t("contextPanel.eventsOutcomeColumn")}
+                            </span>
+                            <span>{outcomeLabel(event.outcome)}</span>
+                          </div>
+                        ) : null}
+                        <div className="ctx-evt-line">
+                          <span className="ctx-evt-key">{t("contextPanel.eventsWhenColumn")}</span>
+                          <span>{clockLabel(event.ts, true)}</span>
+                        </div>
+                        {event.turn > 0 ? (
+                          <div className="ctx-evt-line">
+                            <span className="ctx-evt-key">
+                              {t("contextPanel.eventsTurnColumn")}
+                            </span>
+                            <span>{t("contextPanel.eventsTurnValue", { turn: event.turn })}</span>
+                          </div>
+                        ) : null}
+                        {event.detail ? <p className="ctx-evt-detail">{event.detail}</p> : null}
+                        {event.result ? (
+                          <div className="ctx-evt-result">
+                            <span className="ctx-evt-key">{t("contextPanel.eventsResult")}</span>
+                            <p className="ctx-evt-detail">{event.result}</p>
+                          </div>
+                        ) : null}
+                        {event.body ? <p className="ctx-evt-detail">{event.body}</p> : null}
+                        {event.steps ? (
+                          <ol className="ctx-evt-steps" aria-label={t("contextPanel.eventsSteps")}>
+                            {event.steps.map((step, index) => (
+                              <li key={`${index}-${step}`}>{step}</li>
+                            ))}
+                          </ol>
+                        ) : null}
+                        {event.options ? (
+                          <ul
+                            className="ctx-evt-options"
+                            aria-label={t("contextPanel.eventsOptions")}
                           >
-                            {option}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {event.label && !labelShown ? (
-                      <p className="ctx-evt-detail">{event.label}</p>
-                    ) : null}
+                            {event.options.map((option, index) => (
+                              <li
+                                key={`${index}-${option}`}
+                                // Only a "pick" chose one of the offered options; a
+                                // typed answer or a cancel matches none of them.
+                                data-picked={event.outcome === "pick" && option === event.label}
+                              >
+                                {option}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {event.label && !labelShown ? (
+                          <p className="ctx-evt-detail">{event.label}</p>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 ) : null}
               </div>

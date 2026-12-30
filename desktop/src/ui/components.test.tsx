@@ -1177,12 +1177,18 @@ describe("events", () => {
       expect(row.querySelector(".ctx-evt-label")?.textContent).toBe("started · explore");
       fireEvent.click(within(row).getByRole("button", { name: "Jump to this event" }));
       expect(onJump).toHaveBeenCalledWith({ turn: 1, anchor: "call:tc-7" });
-      // The instruction is the row's body: a spawn's task is the point of the row.
       fireEvent.click(within(row).getByRole("button", { name: "Show event details" }));
-      const details = Array.from(document.querySelectorAll(".ctx-evt-detail")).map(
-        (el) => el.textContent,
+      const sections = Array.from(row.querySelectorAll(".ctx-evt-section"));
+      expect(
+        sections.map((section) => section.querySelector(".ctx-evt-section-title")?.textContent),
+      ).toEqual(["Task", "Answer"]);
+      expect(sections[0]?.querySelector(".ctx-evt-prose")?.textContent).toBe(
+        "Survey the Events tab consumers.",
       );
-      expect(details).toContain("Survey the Events tab consumers.");
+      expect(sections[1]?.querySelector(".ctx-evt-prose")?.textContent).toBe(
+        "The subagent returned no answer.",
+      );
+      expect(row.querySelectorAll(".ctx-evt-line")).toHaveLength(0);
     });
 
     it("shows what a settled subagent came back with, not just that it finished", () => {
@@ -1207,14 +1213,46 @@ describe("events", () => {
       );
       const row = document.querySelector('.ctx-evt[data-kind="subagent"]') as HTMLElement;
       // Collapsed, the row stays one line: the answer is in the details.
-      expect(document.querySelector(".ctx-evt-result")).toBeNull();
+      expect(document.querySelector(".ctx-evt-subagent")).toBeNull();
       fireEvent.click(within(row).getByRole("button", { name: "Show event details" }));
-      const result = row.querySelector(".ctx-evt-result");
-      expect(result?.querySelector(".ctx-evt-key")?.textContent).toBe("Result");
+      const sections = Array.from(row.querySelectorAll(".ctx-evt-section"));
+      expect(
+        sections.map((section) => section.querySelector(".ctx-evt-section-title")?.textContent),
+      ).toEqual(["Task", "Answer"]);
+      expect(sections[0]?.querySelector(".ctx-evt-prose")?.textContent).toBe(
+        "Survey the Events tab consumers.",
+      );
       // Whole, line breaks and all: a partial run's note is part of what it reported.
-      expect(result?.querySelector(".ctx-evt-detail")?.textContent).toBe(
+      expect(sections[1]?.querySelector(".ctx-evt-prose")?.textContent).toBe(
         "Three consumers, all of them eagers.\n\nbudget exhausted",
       );
+      expect(row.querySelectorAll(".ctx-evt-line")).toHaveLength(0);
+    });
+
+    it("labels a subagent row's missing task and answer", () => {
+      render(
+        <EventsPanel
+          messages={[]}
+          events={[
+            {
+              id: "subagent-tc-9",
+              type: "subagent",
+              ts: 1_000,
+              turn: 1,
+              outcome: "started",
+              label: "explore",
+              detail: "   ",
+              result: "\n",
+            },
+          ]}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Show event details" }));
+      const sections = Array.from(document.querySelectorAll(".ctx-evt-section"));
+      expect(
+        sections.map((section) => section.querySelector(".ctx-evt-prose")?.textContent),
+      ).toEqual(["No task recorded.", "The subagent returned no answer."]);
+      expect(document.querySelectorAll(".ctx-evt-line")).toHaveLength(0);
     });
 
     it("says so when a session has nothing recorded yet", () => {

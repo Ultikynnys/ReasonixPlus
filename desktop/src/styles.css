@@ -4155,7 +4155,8 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   gap: 8px;
   flex-wrap: wrap;
 }
-.sub-section-title {
+.sub-section-title,
+.ctx-evt-section-title {
   font-size: var(--fs-10);
   font-weight: 600;
   text-transform: uppercase;
@@ -4167,11 +4168,19 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   color: var(--muted);
 }
 .sub-instruction {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
   font-size: var(--fs-13);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--fg-2);
+}
+.sub-instruction[data-empty="true"],
+.ctx-evt-prose[data-empty="true"] {
+  color: var(--muted);
+  font-style: italic;
 }
 .sub-tools {
   display: flex;
@@ -4243,14 +4252,12 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
   color: var(--muted);
 }
 
-/* The answer leads a settled card, outside the row window: it must be readable
+/* A settled card shows only its task and answer, so the answer stays readable
    without scrolling past the activity log. Long answers scroll in their own box. */
 .subagent-result {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 12px 10px;
-  border-bottom: 1px solid var(--border);
 }
 .sub-result-state {
   font-size: var(--fs-10);
@@ -4266,25 +4273,6 @@ html:not([data-platform="macos"]) .shortcut kbd[data-key="mod"] {
 }
 .sub-result-state.failed {
   color: var(--danger);
-}
-/* What the run touched, one labelled line per kind: the answer's evidence, so a
-   vague answer is still checkable. */
-.sub-result-did {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.sub-did-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.sub-did-value {
-  font-size: var(--fs-12);
-  line-height: 1.45;
-  color: var(--fg-2);
-  overflow-wrap: anywhere;
 }
 .sub-result-body {
   max-height: 320px;
@@ -6104,8 +6092,6 @@ html:not([data-platform="macos"]) .popup-item .kb .shortcut kbd[data-key="mod"] 
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* A subagent's answer, kept beside its instruction: both are the row's substance,
-   so the answer carries the same key column the metadata lines use. */
 .ctx-evt-result {
   display: flex;
   gap: 8px;
@@ -6116,6 +6102,34 @@ html:not([data-platform="macos"]) .popup-item .kb .shortcut kbd[data-key="mod"] 
 .ctx-evt-result .ctx-evt-detail {
   margin: 0;
   min-width: 0;
+}
+/* Subagent rows show only the two things a reader needs: the task it was given
+   and the answer it returned. */
+.ctx-evt-subagent {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 2px;
+  min-width: 0;
+}
+.ctx-evt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ctx-evt-prose {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.55;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ctx-evt-section:first-child .ctx-evt-prose {
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 /* Text lists inside an expanded row, shared by a choice's offered options and a
    plan's checklist; each only adds its own marker or numbering. */

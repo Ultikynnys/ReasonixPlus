@@ -9,6 +9,23 @@ export interface RunOneToolCallResult {
   result: string | UserContentPart[];
 }
 
+type SettledCall =
+  | { index: number; status: "fulfilled"; value: RunOneToolCallResult }
+  | { index: number; status: "rejected"; reason: unknown };
+
+async function settleCall(
+  ctx: DispatchContext,
+  call: ToolCall,
+  index: number,
+  waveSize: number,
+): Promise<SettledCall> {
+  try {
+    return { index, status: "fulfilled", value: await ctx.runOne(call, ctx.signal, waveSize) };
+  } catch (reason) {
+    return { index, status: "rejected", reason };
+  }
+}
+
 export interface DispatchContext {
   turn: number;
   signal: AbortSignal;
@@ -119,31 +136,35 @@ export async function* dispatchToolCallsChunked(
       };
     }
 
-    // Every call reports the wave it landed in, so a tool can say whether siblings
-    // overlapped it. chunk.length is the whole wave: this barrier is its boundary.
-    const settled = await Promise.allSettled(
-      chunk.map((c) => ctx.runOne(c, ctx.signal, chunk.length)),
-    );
+    // Start every call in the wave together. The wave boundary still gates the
+    // next chunk and the next model round, but each result streams out the
+    // moment its own call settles so parallel cards update independently.
+    const pending = new Map<number, Promise<SettledCall>>();
+    chunk.forEach((call, index) => {
+      pending.set(index, settleCall(ctx, call, index, chunk.length));
+    });
 
-    for (let k = 0; k < chunk.length; k++) {
-      const call = chunk[k]!;
+    while (pending.size > 0) {
+      const settled = await Promise.race(pending.values());
+      pending.delete(settled.index);
+      const call = chunk[settled.index]!;
       const name = call.function?.name ?? "";
       const args = call.function?.arguments ?? "{}";
-      const s = settled[k]!;
 
       let result: string | UserContentPart[];
       let preWarnings: LoopEvent[] = [];
       let postWarnings: LoopEvent[] = [];
-      if (s.status === "fulfilled") {
-        preWarnings = s.value.preWarnings;
-        postWarnings = s.value.postWarnings;
-        result = s.value.result;
+      if (settled.status === "fulfilled") {
+        preWarnings = settled.value.preWarnings;
+        postWarnings = settled.value.postWarnings;
+        result = settled.value.result;
       } else {
         // A rejection that lands because the TURN was cancelled (Send now /
         // queue force / Esc) is a user cancellation, not a tool failure —
         // record it as such, or the model blames the tool for an
         // interruption it never caused.
-        const err = s.reason instanceof Error ? s.reason : new Error(String(s.reason));
+        const err =
+          settled.reason instanceof Error ? settled.reason : new Error(String(settled.reason));
         result = ctx.signal.aborted
           ? JSON.stringify({
               cancelledByUser: true,
@@ -157,7 +178,8 @@ export async function* dispatchToolCallsChunked(
 
       // A rejection that isn't a user cancel, or an error-shaped JSON result,
       // is a genuine failure — feed it to the failure guard.
-      const failed = s.status === "rejected" ? !ctx.signal.aborted : resultLooksFailed(result);
+      const failed =
+        settled.status === "rejected" ? !ctx.signal.aborted : resultLooksFailed(result);
       ctx.noteToolResult?.(name, failed, args, typeof result === "string" ? result : undefined);
 
       const rateLimited = typeof result === "string" ? parseRateLimitedToolResult(result) : null;

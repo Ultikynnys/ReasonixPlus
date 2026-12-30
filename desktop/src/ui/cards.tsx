@@ -1339,40 +1339,6 @@ export function toolArgSummary(args?: string): string {
   return oneLineArg(rec[key] as string);
 }
 
-export type RunDid = {
-  /** Distinct files the run touched, in call order. */
-  files: string[];
-  /** Commands it ran, in call order. */
-  commands: string[];
-  calls: number;
-  failed: number;
-};
-
-/** What a run actually did, from the calls it recorded — never from its own prose, so a
- *  vague or truncated answer still says which files it touched and what it ran. */
-export function runDid(tools: import("../App").SubagentToolActivity[]): RunDid {
-  // Sets keep first-seen order, so a repeated read collapses without a second scan.
-  const files = new Set<string>();
-  const commands = new Set<string>();
-  let failed = 0;
-  for (const tool of tools) {
-    if (tool.status === "failed") failed += 1;
-    const parsed = parseToolArgs(tool.args);
-    if (parsed.kind !== "object") continue;
-    const file = toolFileRefOf(parsed.rec);
-    if (file?.path) files.add(file.path);
-    const command = parsed.rec.command;
-    if (typeof command === "string" && command.trim() !== "") commands.add(command);
-  }
-  return { files: [...files], commands: [...commands], calls: tools.length, failed };
-}
-
-/** "src/a.c, src/b.h +2": the first `max` items, and how many were left out. */
-function cappedList(items: string[], max: number): string {
-  const head = items.slice(0, max).map(oneLineArg);
-  return items.length > max ? `${head.join(", ")} +${items.length - max}` : head.join(", ");
-}
-
 /** A subagent's tool result is a JSON envelope (`success`, `output`, `note`, stats),
  *  so a card that printed it raw read as a blob of keys instead of an answer. This
  *  splits it into what a reader needs. A non-envelope result — plain text, or an
@@ -1512,23 +1478,34 @@ export function SubagentCard({
     view.toolIters !== undefined ? `${view.toolIters} tools` : null,
     view.elapsedMs !== undefined ? formatDuration(view.elapsedMs) : null,
   ]);
-  // What the run did, stated from the calls it recorded. The answer says what came of
-  // it; this says what it touched, so a vague or truncated answer still stands.
-  const did = useMemo(() => runDid(runs.flatMap((run) => run.tools)), [runs]);
-  const didRows: { label: string; value: string }[] = [];
-  if (did.files.length > 0) {
-    didRows.push({ label: t("cards.subagentDidFiles"), value: cappedList(did.files, 3) });
-  }
-  if (did.commands.length > 0) {
-    didRows.push({ label: t("cards.subagentDidCommands"), value: cappedList(did.commands, 1) });
-  }
-  if (did.failed > 0) {
-    didRows.push({
-      label: t("cards.subagentDidFailedCalls"),
-      value: `${did.failed} of ${did.calls}`,
-    });
-  }
   const dispatch = subagentDispatchMode(runs.map((run) => run.waveSize));
+  const taskDisplay = sanitizeTerminalText(taskText);
+  const hasTask = taskDisplay.trim() !== "";
+  const hasOutput = view.output.trim() !== "";
+  const answerError = view.error?.trim() ? sanitizeTerminalText(view.error) : undefined;
+  const answerNote = view.note?.trim() ? view.note : undefined;
+  const taskSection = (withTools: boolean) => (
+    <section className="sub-section" aria-label={t("cards.subagentSectionTask")}>
+      <header className="sub-section-head">
+        <span className="sub-section-title">{t("cards.subagentSectionTask")}</span>
+      </header>
+      <div
+        className="sub-instruction"
+        data-empty={hasTask ? undefined : "true"}
+        title={hasTask ? taskDisplay : undefined}
+      >
+        {hasTask ? taskDisplay : t("cards.subagentNoTask")}
+      </div>
+      {withTools ? (
+        <div className="sub-tools">
+          <span className="sub-section-title">{t("cards.subagentToolsLabel")}</span>
+          <span className="sub-tools-list">
+            {tools.length > 0 ? tools.join(", ") : t("cards.subagentAllTools")}
+          </span>
+        </div>
+      ) : null}
+    </section>
+  );
 
   return (
     <Card
@@ -1536,7 +1513,7 @@ export function SubagentCard({
       icon={<I.bot size={12} />}
       kind="subagent"
       name={name}
-      copyText={view.output || (result ?? "")}
+      copyText={hasOutput ? view.output : (result ?? "")}
       anchor={anchor}
       meta={
         <>
@@ -1571,126 +1548,109 @@ export function SubagentCard({
         </>
       }
     >
-      {/* A settled card leads with the subagent's own summary: the answer is what the
-          reader came for, and the task/progress window below it is history. */}
       {result !== undefined ? (
-        <section className="subagent-result" aria-label={t("cards.subagentSectionSummary")}>
-          <header className="sub-section-head">
-            <span className="sub-section-title">{t("cards.subagentSectionSummary")}</span>
-            <span className={`sub-result-state ${resultState}`}>
-              {subagentStateLabel(resultState)}
-            </span>
-            {resultStats ? <span className="sub-section-note">{resultStats}</span> : null}
-          </header>
-          {didRows.length > 0 ? (
-            <div className="sub-result-did">
-              {didRows.map((row) => (
-                <div className="sub-did-row" key={row.label}>
-                  <span className="sub-section-title">{row.label}</span>
-                  <span className="sub-did-value">{row.value}</span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {view.output ? (
-            <div className="sub-result-body">
-              <Markdown source={view.output} />
-            </div>
-          ) : view.error ? (
-            <div className="sub-result-error">{sanitizeTerminalText(view.error)}</div>
-          ) : (
-            <div className="sub-result-note">{t("cards.subagentNoAnswer")}</div>
-          )}
-          {view.note ? <div className="sub-result-note">{view.note}</div> : null}
-        </section>
-      ) : null}
-
-      {/* Input and progress are the volatile parts, so they keep the shared row
-          window under the summary. */}
-      <RowScroll className="sub-card" follow={!settled} followKey={status}>
-        <section className="sub-section" aria-label={t("cards.subagentSectionTask")}>
-          <header className="sub-section-head">
-            <span className="sub-section-title">{t("cards.subagentSectionTask")}</span>
-          </header>
-          <div className="sub-instruction" title={sanitizeTerminalText(taskText)}>
-            {sanitizeTerminalText(taskText)}
-          </div>
-          <div className="sub-tools">
-            <span className="sub-section-title">{t("cards.subagentToolsLabel")}</span>
-            <span className="sub-tools-list">
-              {tools.length > 0 ? tools.join(", ") : t("cards.subagentAllTools")}
-            </span>
-          </div>
-        </section>
-
-        <section className="sub-section" aria-label={t("cards.subagentSectionProgress")}>
-          <header className="sub-section-head">
-            <span className="sub-section-title">{t("cards.subagentSectionProgress")}</span>
-          </header>
-          {runs.map((run) => (
-            <div className="sub-row" key={run.runId}>
-              <div className="sub-run-head">
-                <span className="av">AI</span>
-                <span className={`sub-run-state ${run.status}`}>
-                  {subagentStateLabel(run.status)}
-                </span>
-                <span className="role sub-run-stats">
-                  {dotJoin([
-                    run.model ? modelDisplayLabel(run.model) : null,
-                    run.effort ? effortLabel(run.effort) : null,
-                    run.phase,
-                    run.iter !== undefined ? `${run.iter} tools` : null,
-                    run.elapsedMs !== undefined ? formatDuration(run.elapsedMs) : null,
-                  ])}
-                </span>
-                <span className="prog">
-                  {run.status === "done" ? (
-                    <I.check size={12} style={{ color: "var(--success)" }} />
-                  ) : run.status === "failed" ? (
-                    <I.x size={12} style={{ color: "var(--danger)" }} />
-                  ) : (
-                    <span className="spin" />
-                  )}
-                </span>
+        <div className="sub-card">
+          {taskSection(false)}
+          <section
+            className="sub-section subagent-result"
+            aria-label={t("cards.subagentSectionAnswer")}
+          >
+            <header className="sub-section-head">
+              <span className="sub-section-title">{t("cards.subagentSectionAnswer")}</span>
+              <span className={`sub-result-state ${resultState}`}>
+                {subagentStateLabel(resultState)}
+              </span>
+              {resultStats ? <span className="sub-section-note">{resultStats}</span> : null}
+            </header>
+            {hasOutput ? (
+              <div className="sub-result-body">
+                <Markdown source={view.output} />
               </div>
-              {runInstruction(run.task, taskText) !== taskText ? (
+            ) : answerError ? (
+              <div className="sub-result-error">{answerError}</div>
+            ) : (
+              <div className="sub-result-note">{t("cards.subagentNoAnswer")}</div>
+            )}
+            {answerNote ? <div className="sub-result-note">{answerNote}</div> : null}
+          </section>
+        </div>
+      ) : (
+        <RowScroll className="sub-card" follow={!settled} followKey={status}>
+          {taskSection(true)}
+
+          <section className="sub-section" aria-label={t("cards.subagentSectionProgress")}>
+            <header className="sub-section-head">
+              <span className="sub-section-title">{t("cards.subagentSectionProgress")}</span>
+            </header>
+            {runs.map((run) => (
+              <div className="sub-row" key={run.runId}>
+                <div className="sub-run-head">
+                  <span className="av">AI</span>
+                  <span className={`sub-run-state ${run.status}`}>
+                    {subagentStateLabel(run.status)}
+                  </span>
+                  <span className="role sub-run-stats">
+                    {dotJoin([
+                      run.model ? modelDisplayLabel(run.model) : null,
+                      run.effort ? effortLabel(run.effort) : null,
+                      run.phase,
+                      run.iter !== undefined ? `${run.iter} tools` : null,
+                      run.elapsedMs !== undefined ? formatDuration(run.elapsedMs) : null,
+                    ])}
+                  </span>
+                  <span className="prog">
+                    {run.status === "done" ? (
+                      <I.check size={12} style={{ color: "var(--success)" }} />
+                    ) : run.status === "failed" ? (
+                      <I.x size={12} style={{ color: "var(--danger)" }} />
+                    ) : (
+                      <span className="spin" />
+                    )}
+                  </span>
+                </div>
+                {runInstruction(run.task, taskText) !== taskText ? (
+                  <div className="role">
+                    {sanitizeTerminalText(runInstruction(run.task, taskText))}
+                  </div>
+                ) : null}
+                {run.status === "running" ? (
+                  <SubagentActivityRows run={run} />
+                ) : (
+                  run.tools.map((tool) => {
+                    const argLine = toolArgSummary(tool.args);
+                    return (
+                      <div className="role" key={tool.callId} title={tool.args}>
+                        {tool.status === "running"
+                          ? "↳ …"
+                          : tool.status === "failed"
+                            ? "↳ ✕"
+                            : "↳ ✓"}{" "}
+                        {tool.name}
+                        {argLine ? ` ${argLine}` : ""}
+                      </div>
+                    );
+                  })
+                )}
                 <div className="role">
-                  {sanitizeTerminalText(runInstruction(run.task, taskText))}
+                  {dotJoin([
+                    run.contextTokens !== undefined && run.contextMax !== undefined
+                      ? `ctx ${tokenLabel(run.contextTokens)} / ${tokenLabel(run.contextMax)}`
+                      : null,
+                    run.outputChars !== undefined
+                      ? `${run.outputChars.toLocaleString()} output chars`
+                      : null,
+                    run.reasoningChars !== undefined
+                      ? `${run.reasoningChars.toLocaleString()} reasoning chars`
+                      : null,
+                    run.turns !== undefined ? `${run.turns} turns` : null,
+                  ])}
                 </div>
-              ) : null}
-              {run.status === "running" ? (
-                <SubagentActivityRows run={run} />
-              ) : (
-                run.tools.map((tool) => {
-                  const argLine = toolArgSummary(tool.args);
-                  return (
-                    <div className="role" key={tool.callId} title={tool.args}>
-                      {tool.status === "running" ? "↳ …" : tool.status === "failed" ? "↳ ✕" : "↳ ✓"}{" "}
-                      {tool.name}
-                      {argLine ? ` ${argLine}` : ""}
-                    </div>
-                  );
-                })
-              )}
-              <div className="role">
-                {dotJoin([
-                  run.contextTokens !== undefined && run.contextMax !== undefined
-                    ? `ctx ${tokenLabel(run.contextTokens)} / ${tokenLabel(run.contextMax)}`
-                    : null,
-                  run.outputChars !== undefined
-                    ? `${run.outputChars.toLocaleString()} output chars`
-                    : null,
-                  run.reasoningChars !== undefined
-                    ? `${run.reasoningChars.toLocaleString()} reasoning chars`
-                    : null,
-                  run.turns !== undefined ? `${run.turns} turns` : null,
-                ])}
+                {run.error ? <div className="role">{sanitizeTerminalText(run.error)}</div> : null}
               </div>
-              {run.error ? <div className="role">{sanitizeTerminalText(run.error)}</div> : null}
-            </div>
-          ))}
-        </section>
-      </RowScroll>
+            ))}
+          </section>
+        </RowScroll>
+      )}
     </Card>
   );
 }

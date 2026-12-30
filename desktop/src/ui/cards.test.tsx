@@ -27,7 +27,6 @@ import {
   isSubagentTool,
   parseEditResult,
   parseSubagentResult,
-  runDid,
   subagentCallDetails,
   subagentDispatchMode,
   subagentTools,
@@ -734,7 +733,7 @@ describe("SubagentCard — model visibility", () => {
     expect(resultEl?.textContent).toContain("Found 3 references in src/index.ts.");
   });
 
-  it("leads a settled card with the subagent's own summary, above the run log", () => {
+  it("shows a settled card's task, then its answer, and hides the run log", () => {
     const { container } = render(
       <SubagentCard
         name="explore"
@@ -750,12 +749,16 @@ describe("SubagentCard — model visibility", () => {
     );
 
     const body = container.querySelector(".card-body")!;
-    // The answer is the first block: a reader must not scroll past 16 tool rows
-    // to find out what the child actually concluded.
-    expect(body.firstElementChild?.className).toContain("subagent-result");
-    expect(body.firstElementChild?.textContent).toContain("Summary");
-    expect(body.firstElementChild?.textContent).toContain("The uv block is folded");
-    expect(body.firstElementChild?.textContent).toContain("11 turns");
+    const sections = Array.from(body.querySelectorAll(".sub-section"));
+    expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
+      "Task",
+      "Answer",
+    ]);
+    expect(sections[0]?.textContent).toContain("Inspect quota rendering");
+    expect(sections[1]?.textContent).toContain("The uv block is folded");
+    expect(sections[1]?.textContent).toContain("11 turns");
+    // Once the answer is in, the live tool rows are history, not part of the report.
+    expect(body.querySelector('[aria-label="Progress"]')).toBeNull();
   });
 
   it("shows no summary section while the run is still going", () => {
@@ -763,128 +766,6 @@ describe("SubagentCard — model visibility", () => {
       <SubagentCard name="explore" runs={[{ ...run, status: "running" }]} />,
     );
     expect(container.querySelector(".subagent-result")).toBeNull();
-  });
-
-  it("states what the run actually did, from its recorded calls", () => {
-    const tools = [
-      {
-        callId: "tc-1",
-        name: "read_file",
-        status: "done" as const,
-        args: JSON.stringify({ path: "src/mof.h", range: "120-180" }),
-      },
-      {
-        callId: "tc-2",
-        name: "write_file",
-        status: "done" as const,
-        args: JSON.stringify({
-          path: "src/dec_140057c00.c",
-          content: "int f(void) { return 0; }\n",
-        }),
-      },
-      {
-        callId: "tc-3",
-        name: "read_file",
-        status: "done" as const,
-        args: JSON.stringify({ path: "src/mof.h" }),
-      },
-      {
-        callId: "tc-4",
-        name: "run_command",
-        status: "failed" as const,
-        args: JSON.stringify({ command: "gcc -fsyntax-only src/dec_140057c00.c" }),
-      },
-    ];
-
-    // Recorded args decide this, never the answer's prose: one entry per file, in
-    // call order, and a repeated read does not repeat.
-    expect(runDid(tools)).toEqual({
-      files: ["src/mof.h", "src/dec_140057c00.c"],
-      commands: ["gcc -fsyntax-only src/dec_140057c00.c"],
-      calls: 4,
-      failed: 1,
-    });
-
-    const { container } = render(
-      <SubagentCard
-        name="explore"
-        runs={[{ ...run, tools }]}
-        result={JSON.stringify({ success: true, output: "Done." })}
-      />,
-    );
-    const did = container.querySelector(".sub-result-did")!;
-    const rows = [...did.querySelectorAll(".sub-did-row")].map((el) => el.textContent);
-    expect(rows).toEqual([
-      "Filessrc/mof.h, src/dec_140057c00.c",
-      "Commandsgcc -fsyntax-only src/dec_140057c00.c",
-      "Failed calls1 of 4",
-    ]);
-    // It sits under the answer's own summary head, above the answer's prose.
-    const section = container.querySelector(".subagent-result")!;
-    expect(section.querySelector(".sub-result-body")?.textContent).toBe("Done.");
-    expect(did.nextElementSibling?.className).toContain("sub-result-body");
-  });
-
-  it("bounds the did line and drops it when a run recorded no calls", () => {
-    const files = ["a.c", "b.c", "c.c", "d.c", "e.c"].map((path, i) => ({
-      callId: `tc-${i}`,
-      name: "read_file",
-      status: "done" as const,
-      args: JSON.stringify({ path }),
-    }));
-    expect(runDid(files).files).toHaveLength(5);
-
-    // An empty path is not a file the run touched.
-    expect(
-      runDid([
-        { callId: "tc-x", name: "read_file", status: "done", args: JSON.stringify({ path: "" }) },
-      ]),
-    ).toEqual({ files: [], commands: [], calls: 1, failed: 0 });
-
-    const { container, rerender } = render(
-      <SubagentCard
-        name="explore"
-        runs={[{ ...run, tools: files }]}
-        result={JSON.stringify({ success: true, output: "Done." })}
-      />,
-    );
-    expect(container.querySelector(".sub-did-value")?.textContent).toBe("a.c, b.c, c.c +2");
-    // Files only: no command row, and no failure row to explain.
-    expect(container.querySelectorAll(".sub-did-row")).toHaveLength(1);
-
-    // Commands show one and count the rest; a wrapped command collapses to one line.
-    rerender(
-      <SubagentCard
-        name="explore"
-        runs={[
-          {
-            ...run,
-            tools: [
-              {
-                callId: "c1",
-                name: "run_command",
-                status: "done" as const,
-                args: JSON.stringify({ command: "make -j8\nBUILD=1" }),
-              },
-              {
-                callId: "c2",
-                name: "run_command",
-                status: "done" as const,
-                args: JSON.stringify({ command: "npm test" }),
-              },
-            ],
-          },
-        ]}
-        result="Done."
-      />,
-    );
-    expect([...container.querySelectorAll(".sub-did-value")].map((el) => el.textContent)).toEqual([
-      "make -j8 BUILD=1 +1",
-    ]);
-
-    // A run with no recorded calls (a reloaded session) states nothing it cannot back.
-    rerender(<SubagentCard name="explore" runs={[{ ...run, tools: [] }]} result="Done." />);
-    expect(container.querySelector(".sub-result-did")).toBeNull();
   });
 
   it("summarises a tool call as one readable line, never its raw JSON body", () => {
@@ -1793,13 +1674,33 @@ describe("SubagentCard — task, progress and result sections", () => {
     expect(meter?.textContent).not.toMatch(/^\s*·/);
   });
 
-  it("labels the sections it divides the card into, answer first", () => {
+  it("labels the sections it divides a settled card into, task then answer", () => {
     const { container } = render(<SubagentCard name="explore" runs={[run]} result="done" />);
     const titles = Array.from(container.querySelectorAll(".sub-section-title")).map(
       (el) => el.textContent,
     );
-    // The subagent's own summary heads a settled card; the run's own detail follows.
-    expect(titles).toEqual(["Summary", "Task", "Tools", "Progress"]);
+    expect(titles).toEqual(["Task", "Answer"]);
+  });
+
+  it("treats a blank answer envelope as no answer", () => {
+    render(
+      <SubagentCard
+        name="explore"
+        runs={[run]}
+        result={JSON.stringify({ success: true, output: "   \n" })}
+      />,
+    );
+    expect(screen.getByText("The subagent returned no answer.")).toBeTruthy();
+  });
+
+  it("keeps the live tools and progress sections while a subagent is running", () => {
+    const { container } = render(
+      <SubagentCard name="explore" runs={[{ ...run, status: "running" }]} />,
+    );
+    const titles = Array.from(container.querySelectorAll(".sub-section-title")).map(
+      (el) => el.textContent,
+    );
+    expect(titles).toEqual(["Task", "Tools", "Progress"]);
   });
 
   it("lists the tools the spawn was given, and says when it inherited them all", () => {
@@ -1888,14 +1789,17 @@ describe("long card bodies share the row window", () => {
     expect(box?.classList.contains("row-scroll")).toBe(true);
   });
 
-  it("windows the run rows but keeps the answer outside the window", () => {
-    const { container } = render(wrap(<SubagentCard name="explore" runs={[run]} result="done" />));
-    const box = container.querySelector(".sub-card");
+  it("windows the run log while running and keeps task and answer outside it", () => {
+    const running = render(
+      wrap(<SubagentCard name="explore" runs={[{ ...run, status: "running" }]} />),
+    );
+    const box = running.container.querySelector(".sub-card");
     expect(box?.classList.contains("row-scroll")).toBe(true);
-    // The answer must never sit inside the 6-row box: a settled card has to show it
-    // without scrolling past the activity log.
-    expect(box?.querySelector(".subagent-result")).toBeNull();
-    expect(container.querySelector(".subagent-result")?.textContent).toContain("done");
+    running.unmount();
+
+    const settled = render(wrap(<SubagentCard name="explore" runs={[run]} result="done" />));
+    expect(settled.container.querySelector(".row-scroll")).toBeNull();
+    expect(settled.container.querySelector(".subagent-result")?.textContent).toContain("done");
   });
 
   it("keeps every run row mounted so the box scrolls instead of truncating", () => {
