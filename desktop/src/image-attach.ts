@@ -6,7 +6,7 @@
  *  API request stay bounded. */
 
 import { scanImageMentions, stripMentionTokens } from "@reasonix/core-utils";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { freshFileSrc } from "./asset-url";
 import { toWorkspaceAbsolute } from "./workspace-path";
 
 const MAX_EDGE = 2048;
@@ -31,7 +31,7 @@ export function resolveImagePath(path: string, workspaceDir?: string): string {
 export function typedMentionImages(
   text: string,
   workspaceDir?: string,
-  toSrc: (path: string) => string = convertFileSrc,
+  toSrc: (path: string) => string = freshFileSrc,
 ): { text: string; images: string[] } {
   const mentions = scanImageMentions(text, (p) => resolveImagePath(p, workspaceDir));
   if (mentions.length === 0) return { text, images: [] };

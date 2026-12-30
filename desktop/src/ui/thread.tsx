@@ -4,10 +4,10 @@ import { formatBytes } from "@reasonix/core-utils";
 import type { PickerWindow, PlanStep } from "@reasonix/core-utils";
 import { PLAN_INTERACTIVE_TOOL_NAMES } from "@reasonix/core-utils";
 import { derivePrefix } from "@reasonix/core-utils/derive-prefix";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Copy, Pause, Play, Volume2 } from "lucide-react";
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   ActivePlan,
@@ -17,6 +17,7 @@ import type {
   PendingRevision,
 } from "../App";
 import { InlineMarkdown, Markdown, revealInExplorer } from "../Markdown";
+import { freshFileSrc } from "../asset-url";
 import { t, useLang } from "../i18n";
 import { I } from "../icons";
 import type { JobInfo } from "../protocol";
@@ -387,8 +388,9 @@ function PresentedAudio({
 function PresentedFileCard({ file }: { file: PresentedFile }) {
   useLang();
   const [message, setMessage] = useState("");
-  const [previewFailed, setPreviewFailed] = useState(false);
-  const src = convertFileSrc(file.path);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = useMemo(() => freshFileSrc(file.path), [file.path]);
+  const previewFailed = failedSrc === src;
   const isImage = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp|ico)$/i.test(file.name);
   const isAudio = /\.(?:aac|flac|m4a|mp3|oga|ogg|opus|wav|weba)$/i.test(file.name);
   const isVideo = /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(file.name);
@@ -399,7 +401,6 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
     /\.(?:txt|csv|tsv|json|jsonl|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|rs|go|java|c|h|cpp|hpp|sh|ps1|sql|log|ini|cfg)$/i.test(
       file.name,
     );
-  useEffect(() => setPreviewFailed(false), [src]);
   const copyImage = async () => {
     try {
       const response = await fetch(src);
@@ -435,19 +436,14 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
   return (
     <div className="presented-file">
       {isAudio ? (
-        <PresentedAudio
-          key={src}
-          src={src}
-          name={file.name}
-          onError={() => setPreviewFailed(true)}
-        />
+        <PresentedAudio key={src} src={src} name={file.name} onError={() => setFailedSrc(src)} />
       ) : null}
       {isImage && !previewFailed ? (
         <ZoomableImage
           className="presented-file-preview"
           src={src}
           alt={file.name}
-          onError={() => setPreviewFailed(true)}
+          onError={() => setFailedSrc(src)}
         />
       ) : null}
       {isVideo ? (
@@ -458,7 +454,7 @@ function PresentedFileCard({ file }: { file: PresentedFile }) {
           preload="metadata"
           src={src}
           aria-label={file.name}
-          onError={() => setPreviewFailed(true)}
+          onError={() => setFailedSrc(src)}
         />
       ) : null}
       {isPdf ? <PdfPreview src={src} name={file.name} /> : null}

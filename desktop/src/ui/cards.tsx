@@ -5,7 +5,6 @@ import {
   modelDisplayLabel,
   sanitizeTerminalText,
 } from "@reasonix/core-utils";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   type CSSProperties,
@@ -18,6 +17,7 @@ import {
   useState,
 } from "react";
 import { Markdown, WorkspaceContext, resolveAgainstWorkspace, revealInExplorer } from "../Markdown";
+import { freshFileSrc } from "../asset-url";
 import { t, useLang } from "../i18n";
 import { I } from "../icons";
 import { CardHead } from "./card-head";
@@ -678,6 +678,7 @@ function ToolPagePreview({ path, host, name }: { path: string; host?: string; na
   const ws = useContext(WorkspaceContext);
   const [failed, setFailed] = useState(false);
   const abs = resolveAgainstWorkspace(path, ws.dir);
+  const src = useMemo(() => freshFileSrc(abs), [abs]);
   return (
     <figure className="tool-preview">
       {failed ? null : (
@@ -693,7 +694,7 @@ function ToolPagePreview({ path, host, name }: { path: string; host?: string; na
         >
           <img
             className="tool-preview-shot"
-            src={convertFileSrc(abs)}
+            src={src}
             alt={name}
             loading="lazy"
             onError={() => setFailed(true)}
@@ -739,12 +740,15 @@ export function ToolCard({
     const ref = raw.trim();
     if (!ref) return null;
     const isData = ref.startsWith(IMAGE_DATA_URL_PREFIX);
+    // The result dep re-tags the URL when the call settles, so the finished card
+    // fetches the bytes the tool actually read.
+    const stage = result === undefined ? "pending" : "settled";
     return {
       ref,
       isData,
-      src: isData ? ref : convertFileSrc(resolveAgainstWorkspace(ref, ws.dir)),
+      src: isData ? ref : freshFileSrc(resolveAgainstWorkspace(ref, ws.dir), stage),
     };
-  }, [name, args, ws.dir]);
+  }, [name, args, ws.dir, result]);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const imageSrc = image && failedImage !== image.src ? image.src : null;
   const imageAlt = image ? (image.isData ? "see_image" : image.ref) : "";

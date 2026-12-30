@@ -544,13 +544,69 @@ describe("ToolCard — see_image preview", () => {
       ),
     );
 
-    expect(imageOf(container)?.getAttribute("src")).toBe(
-      `asset://localhost/${encodeURIComponent("/repo/shots/screen.png")}`,
+    expect(imageOf(container)?.getAttribute("src")).toMatch(
+      new RegExp(`^asset://localhost/${encodeURIComponent("/repo/shots/screen.png")}\\?v=`),
     );
     expect(imageOf(container)?.getAttribute("loading")).toBe("lazy");
     expect(screen.getByRole("button", { name: /view image/i })).toBeTruthy();
     // The card opened for the image, so the trigger is visible without a click.
     expect(container.querySelector(".card")?.getAttribute("data-open")).toBe("true");
+  });
+
+  it("tags the asset URL per load so a rewritten file bypasses the cache", () => {
+    const first = render(
+      wrap(
+        <ToolCard
+          name="see_image"
+          args={JSON.stringify({ path: shot })}
+          result="Image loaded"
+          ok
+        />,
+      ),
+    );
+    const firstSrc = imageOf(first.container)?.getAttribute("src");
+    first.unmount();
+
+    const second = render(
+      wrap(
+        <ToolCard
+          name="see_image"
+          args={JSON.stringify({ path: shot })}
+          result="Image loaded"
+          ok
+        />,
+      ),
+    );
+    const secondSrc = imageOf(second.container)?.getAttribute("src");
+
+    expect(secondSrc).not.toBe(firstSrc);
+    expect(secondSrc).toContain(
+      `asset://localhost/${encodeURIComponent("/repo/shots/screen.png")}?v=`,
+    );
+  });
+
+  it("re-tags the image source when the tool result settles", () => {
+    const view = render(
+      wrap(<ToolCard name="see_image" args={JSON.stringify({ path: shot })} result={undefined} />),
+    );
+    const runningSrc = imageOf(view.container)?.getAttribute("src");
+
+    view.rerender(
+      wrap(
+        <ToolCard
+          name="see_image"
+          args={JSON.stringify({ path: shot })}
+          result="Image loaded"
+          ok
+        />,
+      ),
+    );
+    const settledSrc = imageOf(view.container)?.getAttribute("src");
+
+    expect(settledSrc).not.toBe(runningSrc);
+    expect(settledSrc).toContain(
+      `asset://localhost/${encodeURIComponent("/repo/shots/screen.png")}?v=`,
+    );
   });
 
   it("renders a data URL as-is", () => {

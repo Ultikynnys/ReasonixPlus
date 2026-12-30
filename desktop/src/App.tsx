@@ -17,7 +17,7 @@ import {
   modelDisplayLabel,
   sanitizeFilename,
 } from "@reasonix/core-utils";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -41,6 +41,7 @@ import {
 } from "react";
 import { WorkspaceProvider } from "./Markdown";
 import { type AbortDraftSource, nextAbortDraftCandidate, restoreAbortedDraft } from "./abort-draft";
+import { freshFileSrc } from "./asset-url";
 import { recordFrontendFailure } from "./diagnostics";
 import {
   type FeedbackSoundPlayer,
@@ -4363,7 +4364,7 @@ const TabRuntime = memo(function TabRuntime({
       ...prev,
       {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        thumbnail: convertFileSrc(path),
+        thumbnail: freshFileSrc(path),
         wire: { source: "file", path },
       },
     ]);

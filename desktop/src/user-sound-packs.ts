@@ -5,8 +5,8 @@
  *  own folder, which the webview may only reach through the asset protocol: this module
  *  turns them into loadable URLs once, so everything downstream sees one catalog. */
 
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { FEEDBACK_CUE_IDS, type FeedbackCueId, type UserSoundPack } from "@reasonix/core-utils";
+import { freshFileSrc } from "./asset-url";
 import { BUILTIN_SOUND_PACKS, type SoundPackSpec } from "./sound-packs";
 
 /** An absolute path as a URL the webview may load. A shell without the asset protocol (the
@@ -14,7 +14,7 @@ import { BUILTIN_SOUND_PACKS, type SoundPackSpec } from "./sound-packs";
  *  throwing on a cue. */
 function defaultToSrc(path: string): string {
   try {
-    return convertFileSrc(path);
+    return freshFileSrc(path);
   } catch {
     return path;
   }

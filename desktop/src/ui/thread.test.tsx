@@ -695,8 +695,8 @@ describe("AssistantMsg - presented files", () => {
       />,
     );
     const player = container.querySelector("audio");
-    expect(player?.getAttribute("src")).toBe(
-      "http://asset.localhost/C%3A%2Frepo%2Fvoice%20sample.mp3",
+    expect(player?.getAttribute("src")).toMatch(
+      /^http:\/\/asset\.localhost\/C%3A%2Frepo%2Fvoice%20sample\.mp3\?v=/,
     );
     expect(player?.getAttribute("controls")).toBeNull();
     expect(screen.getByRole("button", { name: "Play audio" })).toBeTruthy();
@@ -778,8 +778,8 @@ describe("AssistantMsg - presented files", () => {
         onStopTool={noop}
       />,
     );
-    expect(container.querySelector(".presented-file-preview")?.getAttribute("src")).toBe(
-      "http://asset.localhost/C%3A%2Frepo%2Fchart.png",
+    expect(container.querySelector(".presented-file-preview")?.getAttribute("src")).toMatch(
+      /^http:\/\/asset\.localhost\/C%3A%2Frepo%2Fchart\.png\?v=/,
     );
     expect(screen.getByRole("button", { name: "Copy image" })).toBeTruthy();
   });

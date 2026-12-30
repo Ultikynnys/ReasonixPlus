@@ -14,7 +14,17 @@ describe("typedMentionImages", () => {
   it("strips a typed image mention and echoes an asset-protocol icon", () => {
     const out = typedMentionImages("explain @C:\\shots\\chart.png", "C:\\repo");
     expect(out.text).toBe("explain ");
-    expect(out.images).toEqual(["asset://localhostC:\\shots\\chart.png"]);
+    expect(out.images).toHaveLength(1);
+    expect(out.images[0]?.startsWith("asset://localhostC:\\shots\\chart.png?v=")).toBe(true);
+  });
+
+  it("gives repeated echoes separate cache tags for the same path", () => {
+    const first = typedMentionImages("@C:\\shots\\chart.png", "C:\\repo").images[0];
+    const second = typedMentionImages("@C:\\shots\\chart.png", "C:\\repo").images[0];
+
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
   });
 
   it("resolves workspace-relative mentions to absolute paths", () => {
