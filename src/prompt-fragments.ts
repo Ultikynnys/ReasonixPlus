@@ -1,6 +1,20 @@
 /** Shared prompt fragments — single source so house-style rules can't drift across the agent and subagent prompts. */
 
+import {
+  COMMAND_TIMEOUT_SEC,
+  DEFAULT_SUBAGENT_TIMEOUT_SEC,
+  MAX_COMMAND_TIMEOUT_SEC,
+  MAX_SUBAGENT_TIMEOUT_SEC,
+  timeoutLadder,
+} from "./core/timeout.js";
 import { formatClockUtc } from "./loop/messages.js";
+
+export {
+  COMMAND_TIMEOUT_SEC,
+  DEFAULT_SUBAGENT_TIMEOUT_SEC,
+  MAX_COMMAND_TIMEOUT_SEC,
+  MAX_SUBAGENT_TIMEOUT_SEC,
+};
 
 /** Embedded literally — no interpolation, so prefix-cache hash stays stable across sessions. */
 export const TUI_FORMATTING_RULES = `Formatting (rendered in a TUI markdown renderer):
@@ -44,6 +58,18 @@ export const DELEGATION_TRIGGER =
 /** A fan-out is one batch or it degrades into serial spawns. */
 export const DELEGATION_WAVE_RULE =
   "Issue independent spawns together, with no write, shell or MCP call between them: an interleaved unsafe call splits the burst, so the later spawns start only after the earlier ones finish.";
+
+/** How `run_command`'s time limit is raised: the default is the boundary, an explicit
+ *  `timeoutSec` only follows evidence, and escalation is one modest step at a time. */
+export function commandTimeoutRule(defaultSec: number = COMMAND_TIMEOUT_SEC): string {
+  const preview = timeoutLadder(defaultSec, MAX_COMMAND_TIMEOUT_SEC).slice(0, 3).join(" -> ");
+  return `\`run_command\` has a ${defaultSec}-second default time limit. Raise it with \`timeoutSec\` only when needed, never by guessing. After a timeout, if still progressing, retry one step up (${preview}, max ${MAX_COMMAND_TIMEOUT_SEC}); stop if stalled. Never use a blanket ${MAX_COMMAND_TIMEOUT_SEC}-second timeout up front.`;
+}
+export const COMMAND_TIMEOUT_RULE = commandTimeoutRule();
+
+/** Same contract for a subagent's wall-clock limit: the default bounds a stuck run,
+ *  and only an evidenced need justifies one modest step above the limit that failed. */
+export const SUBAGENT_TIMEOUT_RULE = `\`spawn_subagent\` has a ${DEFAULT_SUBAGENT_TIMEOUT_SEC}-second default wall-clock limit. Pass \`timeoutSec\` only when needed, never guess a duration. After a timeout, raise the limit one step up (${timeoutLadder(DEFAULT_SUBAGENT_TIMEOUT_SEC, MAX_SUBAGENT_TIMEOUT_SEC).join(" -> ")}), not a blanket maximum.`;
 
 /** When a decision needs the user, the picker is the only surface that can carry it.
  *  One text for the planning section and the ask_choice spec, so neither surface can

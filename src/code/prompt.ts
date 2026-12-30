@@ -5,10 +5,12 @@ import { applyMemoryBlock, readCappedTextFile, truncateWithMarker } from "../mem
 import { type MemoryLayer, applyMemoryLayers, memoryStackLayers } from "../memory/user.js";
 import {
   CHOICE_DECISION_RULE,
+  COMMAND_TIMEOUT_RULE,
   DELEGATION_TRIGGER,
   DELEGATION_WAVE_RULE,
   NO_EFFORT_LIMIT_RULE,
   SHARED_WORKSPACE_SAFETY,
+  SUBAGENT_TIMEOUT_RULE,
   TIME_STAMP_RULE,
   TUI_FORMATTING_RULES,
   escalationContract,
@@ -211,7 +213,9 @@ Bad: \`"look into the auth code"\`. Good: \`"List every caller of validateToken 
 
 **Splitting is not a last resort.** Direct tools are cheaper and keep the evidence in front of you, but a hard task ground out alone is slower and harder to keep straight. Split before you start, not after the task stalls. ${DELEGATION_TRIGGER}
 
-**Fan-out is one batch.** ${DELEGATION_WAVE_RULE}`;
+**Fan-out is one batch.** ${DELEGATION_WAVE_RULE}
+
+${SUBAGENT_TIMEOUT_RULE}`;
 
 /** Rendered only when the session's web_search drives a managed browser. Any other engine
  *  reads pages one at a time, so the driving loop would describe a page it cannot open. */
@@ -480,6 +484,8 @@ Filesystem tools resolve paths against the sandbox root. Out-of-sandbox access f
 Use \`run_command\` for short, bounded operations such as tests, builds, typechecks, linting, and one-shot scripts.
 
 Use \`run_background\` for servers, watchers, long-running processes, or commands requiring a working directory other than the project root.
+
+${COMMAND_TIMEOUT_RULE}
 
 - Check \`list_jobs\` before launching a server.
 - Wait for the event, not the clock. For shell commands, subprocesses, and asynchronous code, prefer completion callbacks, exit notifications, promises, futures, event listeners, or blocking waits over arbitrary delays or blind polling.

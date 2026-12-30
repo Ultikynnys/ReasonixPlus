@@ -5,6 +5,7 @@ import { constants, closeSync, lstatSync, openSync, realpathSync } from "node:fs
 import { devNull } from "node:os";
 import * as pathMod from "node:path";
 import { pathIsUnder } from "@reasonix/core-utils/path-utils";
+import { MAX_COMMAND_TIMEOUT_SEC } from "../core/timeout.js";
 import {
   OutputRecoveryCapture,
   type OutputRecoveryRef,
@@ -286,6 +287,8 @@ export interface ChainResult {
   recovery?: OutputRecoveryRef;
   recoveryError?: string;
   timedOut: boolean;
+  /** The wall-clock limit in seconds that applied to this chain. */
+  timeoutSec?: number;
   /** True when the chain was killed by an abort (user stop / turn interrupt)
    *  rather than a natural exit, so the result names the stop instead of
    *  surfacing a bare/unknown exit code. */
@@ -331,7 +334,8 @@ export async function runChain(chain: CommandChain, opts: RunChainOptions): Prom
   const buf = new OutputBuffer(opts.maxOutputChars * 2 * 4);
   const recoveryCapture = new OutputRecoveryCapture(opts.cwd, opts.outputRecovery);
   const live = opts.onOutput ? new LiveOutputEmitter(opts.onOutput, opts.maxOutputChars * 2) : null;
-  const deadline = Date.now() + opts.timeoutSec * 1000;
+  const timeoutSec = Math.min(MAX_COMMAND_TIMEOUT_SEC, opts.timeoutSec);
+  const deadline = Date.now() + timeoutSec * 1000;
   let lastExit: number | null = 0;
   let timedOut = false;
   let aborted = false;
@@ -397,6 +401,7 @@ export async function runChain(chain: CommandChain, opts: RunChainOptions): Prom
     totalOutputBytes: recoveryCapture.totalBytes,
     durationMs: Date.now() - opts.startedAt,
     timedOut,
+    timeoutSec,
     ...(aborted ? { aborted: true } : {}),
     ...(recoveryResult?.ok ? { recovery: recoveryResult.ref } : {}),
     ...(recoveryResult && !recoveryResult.ok ? { recoveryError: recoveryResult.error } : {}),

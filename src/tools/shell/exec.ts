@@ -5,6 +5,11 @@ import * as os from "node:os";
 import * as pathMod from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
+  COMMAND_TIMEOUT_SEC,
+  MAX_COMMAND_TIMEOUT_SEC,
+  nextTimeoutStep,
+} from "../../core/timeout.js";
+import {
   OutputRecoveryCapture,
   type OutputRecoveryRef,
   shouldPersistOutputRecovery,
@@ -15,8 +20,13 @@ import { clipConsoleOutput } from "./console-output.js";
 import { tokenizeCommand } from "./parse.js";
 import { baseSpawnOptions } from "./spawn-options.js";
 
-export const DEFAULT_TIMEOUT_SEC = 60;
+export const DEFAULT_TIMEOUT_SEC = COMMAND_TIMEOUT_SEC;
 export const DEFAULT_MAX_OUTPUT_CHARS = 32_000;
+
+/** Command-specific alias for the shared one-step escalation ladder. */
+export function nextTimeoutSec(current: number): number {
+  return nextTimeoutStep(current, MAX_COMMAND_TIMEOUT_SEC);
+}
 
 /** Kill child + descendants using the shared cross-platform process-tree helper. */
 export function killProcessTree(child: ChildProcess): void {
@@ -53,6 +63,8 @@ export interface RunCommandResult {
   recoveryError?: string;
   /** True when the process was killed for exceeding `timeoutSec`. */
   timedOut: boolean;
+  /** The wall-clock limit in seconds that applied to this run. */
+  timeoutSec?: number;
   /** True when the run was killed by an abort (user stopped the conversation or
    *  the command, shutdown), not a natural exit. Without it a killed
    *  command reports an unknown `exitCode` (`[exit ?]`), which reads as a crash. */
@@ -153,7 +165,7 @@ export async function runCommand(
     preserveOutput?: boolean;
   },
 ): Promise<RunCommandResult> {
-  const timeoutSec = opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  const timeoutSec = Math.min(MAX_COMMAND_TIMEOUT_SEC, opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
   const maxChars = opts.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const startedAt = Date.now();
   const argv = tokenizeCommand(cmd);
@@ -258,6 +270,7 @@ export async function runCommand(
           exitCode,
           durationMs: Date.now() - startedAt,
           timedOut,
+          timeoutSec,
           aborted,
           maxChars,
           recovery: recoveryResult?.ok ? recoveryResult.ref : undefined,
@@ -323,6 +336,7 @@ export function assembleResult(args: {
   exitCode: number | null;
   durationMs: number;
   timedOut: boolean;
+  timeoutSec?: number;
   aborted?: boolean;
   maxChars: number;
   recovery?: OutputRecoveryRef;
@@ -345,6 +359,7 @@ export function assembleResult(args: {
     totalOutputBytes: args.totalBytes,
     durationMs: args.durationMs,
     timedOut: args.timedOut,
+    ...(args.timeoutSec !== undefined ? { timeoutSec: args.timeoutSec } : {}),
     ...(args.aborted ? { aborted: true } : {}),
     ...(args.recovery ? { recovery: args.recovery } : {}),
     ...(args.recoveryError ? { recoveryError: args.recoveryError } : {}),
@@ -523,7 +538,7 @@ export async function runCommandElevated(
   if (platform !== "win32") {
     throw new Error("run_command: elevate=true is only supported on Windows");
   }
-  const timeoutSec = opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  const timeoutSec = Math.min(MAX_COMMAND_TIMEOUT_SEC, opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
   const maxChars = opts.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const startedAt = Date.now();
 
@@ -589,6 +604,7 @@ export async function runCommandElevated(
       exitCode: collected.exitCode,
       durationMs: Date.now() - startedAt,
       timedOut: collected.timedOut,
+      timeoutSec,
       aborted: collected.aborted,
       maxChars,
       recovery: recoveryResult?.ok ? recoveryResult.ref : undefined,

@@ -13,7 +13,10 @@ import { CONTEXT_FOLD_RULE } from "../src/loop/compaction.js";
 import { bridgeMcpTools } from "../src/mcp/registry.js";
 import { ImmutablePrefix } from "../src/memory/runtime.js";
 import {
+  COMMAND_TIMEOUT_RULE,
+  DEFAULT_SUBAGENT_TIMEOUT_SEC,
   DELEGATION_TRIGGER,
+  MAX_SUBAGENT_TIMEOUT_SEC,
   NO_EFFORT_LIMIT_RULE,
   TIME_STAMP_RULE,
 } from "../src/prompt-fragments.js";
@@ -30,6 +33,7 @@ import {
   allowEntryCovers,
   allowListCovers,
   childLoopOptions,
+  clampSubagentTimeoutSec,
   forkRegistryExcluding,
   forkRegistryWithAllowList,
   formatSubagentResult,
@@ -96,6 +100,22 @@ function approvingGate(): PauseGate {
   const gate = new PauseGate();
   gate.on((request) => gate.resolve(request.id, { type: "approve" } as never));
   return gate;
+}
+
+/** A parent toolset whose `noop` never settles, for abort and timeout tests. */
+function hungToolParent(): { parent: ToolRegistry; entered: () => boolean } {
+  const parent = new ToolRegistry();
+  let entered = false;
+  parent.register({
+    name: "noop",
+    description: "blocks until the process ends",
+    parameters: { type: "object", properties: {} },
+    fn: () => {
+      entered = true;
+      return new Promise<string>(() => undefined);
+    },
+  });
+  return { parent, entered: () => entered };
 }
 
 function makeSink(): { sink: SubagentSink; events: SubagentEvent[] } {
@@ -537,17 +557,7 @@ describe("registerSubagentTool", () => {
     // A wedged tool (a browser render that never returns) used to outlive the Stop that
     // aborted the turn: the spawn kept waiting on it, so the parent's tool dispatch, and
     // the turn's cleanup behind it, never settled.
-    const parent = new ToolRegistry();
-    let entered = false;
-    parent.register({
-      name: "noop",
-      description: "blocks until the process ends",
-      parameters: { type: "object", properties: {} },
-      fn: () => {
-        entered = true;
-        return new Promise<string>(() => undefined);
-      },
-    });
+    const { parent, entered } = hungToolParent();
     const { sink, events } = makeSink();
     const ctl = new AbortController();
     const started = Date.now();
@@ -560,10 +570,10 @@ describe("registerSubagentTool", () => {
       parentSignal: ctl.signal,
     });
     // The abort has to land while the child is INSIDE the call, not before it starts.
-    for (let waited = 0; waited < 300 && !entered; waited += 10) {
+    for (let waited = 0; waited < 300 && !entered(); waited += 10) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    expect(entered).toBe(true);
+    expect(entered()).toBe(true);
     ctl.abort();
     const result = await run;
     const settledAt = events.length;
@@ -689,6 +699,226 @@ describe("registerSubagentTool", () => {
     const parsed = JSON.parse(out);
     expect(parsed.success).toBe(true);
     expect(parsed.output).toBe("ok");
+  });
+});
+
+describe("subagent wall-clock timeout", () => {
+  it("cuts off a child stuck in a never-resolving tool call without a parent abort", async () => {
+    const { parent, entered } = hungToolParent();
+    const { sink, events } = makeSink();
+    const started = Date.now();
+    const result = await spawnSubagent({
+      client: makeClient(makeToolCallResponses(1)),
+      parentRegistry: parent,
+      system: "review",
+      task: "review",
+      sink,
+      timeoutSec: 0.2,
+    });
+    expect(entered()).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.timedOut).toBe(true);
+    expect(result.error).toMatch(/timed out after/);
+    expect(result.error).not.toMatch(/aborted by user/);
+    expect(result.output).toBe("");
+    expect(result.forcedSummary).toBeUndefined();
+    const end = events.at(-1);
+    expect(end?.kind).toBe("end");
+    expect(end?.error).toMatch(/timed out after/);
+    expect(end?.summary).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const settledAt = events.length;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(events.slice(settledAt).filter((ev) => ev.kind === "stream-progress")).toEqual([]);
+  }, 15_000);
+
+  it("reports a parent abort, not a timeout, when the parent stops near the deadline", async () => {
+    const { parent, entered } = hungToolParent();
+    const ctl = new AbortController();
+    const started = Date.now();
+    const run = spawnSubagent({
+      client: makeClient(makeToolCallResponses(1)),
+      parentRegistry: parent,
+      system: "review",
+      task: "review",
+      parentSignal: ctl.signal,
+      timeoutSec: 2,
+    });
+    for (let waited = 0; waited < 300 && !entered(); waited += 10) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(entered()).toBe(true);
+    const delay = 1_800 - (Date.now() - started);
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    ctl.abort();
+    const result = await run;
+    expect(result.success).toBe(false);
+    expect(result.timedOut).toBeUndefined();
+    expect(result.error).toMatch(/abort/i);
+  }, 10_000);
+
+  it("keeps a deadline timeout when the parent aborts during the abandonment grace", async () => {
+    const { parent, entered } = hungToolParent();
+    const ctl = new AbortController();
+    const run = spawnSubagent({
+      client: makeClient(makeToolCallResponses(1)),
+      parentRegistry: parent,
+      system: "review",
+      task: "review",
+      parentSignal: ctl.signal,
+      timeoutSec: 1,
+    });
+    for (let waited = 0; waited < 300 && !entered(); waited += 10) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(entered()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    ctl.abort();
+    const result = await run;
+    expect(result.success).toBe(false);
+    expect(result.timedOut).toBe(true);
+    expect(result.error).toBe("subagent timed out after 1s");
+  }, 10_000);
+
+  it("times out a hanging provider request without a parent abort", async () => {
+    const { sink, events } = makeSink();
+    const started = Date.now();
+    const result = await spawnSubagent({
+      client: silentClient(),
+      parentRegistry: new ToolRegistry(),
+      system: "review",
+      task: "review",
+      sink,
+      timeoutSec: 1,
+    });
+    expect(result.success).toBe(false);
+    expect(result.timedOut).toBe(true);
+    expect(result.error).toBe("subagent timed out after 1s");
+    expect(events.at(-1)?.kind).toBe("end");
+    expect(events.at(-1)?.error).toBe("subagent timed out after 1s");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 10_000);
+
+  it("accepts an explicit timeoutSec in the tool, clamps it, and passes it to the spawn", async () => {
+    expect(clampSubagentTimeoutSec(undefined)).toBe(DEFAULT_SUBAGENT_TIMEOUT_SEC);
+    expect(clampSubagentTimeoutSec(0.2)).toBe(1);
+    expect(clampSubagentTimeoutSec(1.5)).toBe(2);
+    expect(clampSubagentTimeoutSec(600)).toBe(600);
+    expect(clampSubagentTimeoutSec(99_999)).toBe(MAX_SUBAGENT_TIMEOUT_SEC);
+    expect(clampSubagentTimeoutSec(Number.POSITIVE_INFINITY)).toBe(MAX_SUBAGENT_TIMEOUT_SEC);
+    expect(clampSubagentTimeoutSec(Number.NEGATIVE_INFINITY)).toBe(1);
+    expect(clampSubagentTimeoutSec(Number.NaN)).toBe(DEFAULT_SUBAGENT_TIMEOUT_SEC);
+
+    const parent = new ToolRegistry();
+    const captured: SubagentResult[] = [];
+    registerSubagentTool(parent, {
+      client: silentClient(),
+      onSpawnComplete: (result) => {
+        captured.push(result);
+      },
+    });
+    const out = await parent.dispatch(
+      "spawn_subagent",
+      JSON.stringify({ task: "hang", timeoutSec: 0.2 }),
+    );
+    const parsed = JSON.parse(out);
+    expect(parsed.success).toBe(false);
+    expect(parsed.timed_out).toBe(true);
+    expect(parsed.partial).toBeUndefined();
+    expect(parsed.error).toBe("subagent timed out after 1s");
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.timedOut).toBe(true);
+    expect(captured[0]?.error).toBe("subagent timed out after 1s");
+  }, 10_000);
+
+  it("rejects a non-numeric timeoutSec in the tool instead of silently using the default", async () => {
+    const parent = new ToolRegistry();
+    registerSubagentTool(parent, { client: silentClient() });
+    const out = await parent.dispatch(
+      "spawn_subagent",
+      JSON.stringify({ task: "anything", timeoutSec: "soon" }),
+    );
+    expect(out).toMatch(/timeoutSec must be a finite number/);
+    const numericString = await parent.dispatch(
+      "spawn_subagent",
+      JSON.stringify({ task: "anything", timeoutSec: "1" }),
+    );
+    expect(JSON.parse(numericString).timed_out).toBe(true);
+  }, 10_000);
+
+  it("adds the command timeout rule only to a child that has run_command", async () => {
+    const parent = new ToolRegistry();
+    parent.register({ name: "run_command", fn: () => "ok" });
+    parent.register({ name: "read_file", fn: () => "ok" });
+
+    const withCommand = makeFakeClient([{ content: "ok" }]);
+    await spawnSubagent({
+      client: withCommand.client,
+      parentRegistry: parent,
+      system: "review",
+      task: "t",
+      allowedTools: ["run_command"],
+    });
+    expect(withCommand.captured[0]?.messages[0]?.content).toContain(COMMAND_TIMEOUT_RULE);
+
+    const withoutCommand = makeFakeClient([{ content: "ok" }]);
+    await spawnSubagent({
+      client: withoutCommand.client,
+      parentRegistry: parent,
+      system: "review",
+      task: "t",
+      allowedTools: ["read_file"],
+    });
+    expect(withoutCommand.captured[0]?.messages[0]?.content).not.toContain(COMMAND_TIMEOUT_RULE);
+  });
+
+  it("exposes timeoutSec and the timeout rule in the tool schema and child prompt", () => {
+    const parent = new ToolRegistry();
+    registerSubagentTool(parent, { client: makeClient([{ content: "ok" }]) });
+    const spec = parent.specs().find((s) => s.function.name === "spawn_subagent");
+    expect(spec?.function.description).toContain("300-second default wall-clock limit");
+    const timeoutParam = spec?.function.parameters.properties?.timeoutSec;
+    expect(timeoutParam?.type).toBe("integer");
+    expect(timeoutParam?.minimum).toBe(1);
+    expect(timeoutParam?.maximum).toBe(MAX_SUBAGENT_TIMEOUT_SEC);
+    const description = String(timeoutParam?.description ?? "");
+    expect(description).toContain("Default 300");
+    expect(description).toContain("max 1800");
+    expect(description).toMatch(/explicitly only when genuinely needed/);
+    expect(description).toMatch(/never guess durations/);
+    expect(description).toMatch(/one modest step from the failed limit/);
+    expect(SUBAGENT_BASE_SYSTEM).not.toContain(COMMAND_TIMEOUT_RULE);
+  });
+
+  it("formats a timed-out result with timed_out: true", () => {
+    const timedOut = JSON.parse(
+      formatSubagentResult({
+        success: false,
+        output: "",
+        error: "subagent timed out after 300s",
+        turns: 2,
+        toolIters: 3,
+        elapsedMs: 300_000,
+        model: "deepseek-chat",
+        usage: new Usage(),
+        timedOut: true,
+      }),
+    );
+    expect(timedOut.success).toBe(false);
+    expect(timedOut.timed_out).toBe(true);
+    expect(timedOut.error).toMatch(/timed out after 300s/);
+    const ordinary = JSON.parse(
+      formatSubagentResult({
+        success: true,
+        output: "done",
+        turns: 1,
+        toolIters: 0,
+        elapsedMs: 10,
+        model: "deepseek-chat",
+        usage: new Usage(),
+      }),
+    );
+    expect(ordinary.timed_out).toBeUndefined();
   });
 });
 

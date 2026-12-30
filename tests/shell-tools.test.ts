@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ConfirmationChoice, PauseGate } from "../src/core/pause-gate.js";
+import { MAX_COMMAND_TIMEOUT_SEC } from "../src/prompt-fragments.js";
 import { ToolRegistry } from "../src/tools.js";
 import {
   LiveOutputEmitter,
@@ -21,7 +22,11 @@ import {
   smartDecodeOutput,
   tokenizeCommand,
 } from "../src/tools/shell.js";
-import { normalizeWindowsEnvVars } from "../src/tools/shell/exec.js";
+import {
+  DEFAULT_TIMEOUT_SEC,
+  nextTimeoutSec,
+  normalizeWindowsEnvVars,
+} from "../src/tools/shell/exec.js";
 import { registerWaitTool } from "../src/tools/wait.js";
 
 /** A PauseGate that records call args and denies — denial keeps the spawn from actually running. */
@@ -440,6 +445,7 @@ describe("runCommand", () => {
     expect(r.exitCode).toBe(0);
     expect(r.output).toContain("hello");
     expect(r.timedOut).toBe(false);
+    expect(r.timeoutSec).toBe(DEFAULT_TIMEOUT_SEC);
   });
 
   it("captures stderr and reports non-zero exit on failure", async () => {
@@ -466,6 +472,16 @@ describe("runCommand", () => {
       timeoutSec: 0.1 as unknown as number, // cast: the function accepts seconds; 0.1s = 100ms
     });
     expect(r.timedOut).toBe(true);
+    expect(r.timeoutSec).toBe(0.1);
+  });
+
+  it("reports the applied timeoutSec on a normal result", async () => {
+    const r = await runCommand("node -e \"process.stdout.write('ok')\"", {
+      cwd: tmp,
+      timeoutSec: 0.5,
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.timeoutSec).toBe(0.5);
   });
 
   it("truncates long output with head-tail marker", async () => {
@@ -506,6 +522,21 @@ describe("runCommand", () => {
 
   it("rejects commands with unclosed quotes", async () => {
     await expect(runCommand('echo "unclosed', { cwd: tmp })).rejects.toThrow(/unclosed/);
+  });
+});
+
+describe("timeout escalation contract", () => {
+  it("uses a 30-second default and a 600-second ceiling", () => {
+    expect(DEFAULT_TIMEOUT_SEC).toBe(30);
+    expect(MAX_COMMAND_TIMEOUT_SEC).toBe(600);
+  });
+
+  it("escalates one modest step at a time and clamps at the ceiling", () => {
+    expect(nextTimeoutSec(30)).toBe(60);
+    expect(nextTimeoutSec(60)).toBe(120);
+    expect(nextTimeoutSec(300)).toBe(600);
+    expect(nextTimeoutSec(600)).toBe(600);
+    expect(nextTimeoutSec(0.5)).toBe(2);
   });
 });
 
@@ -994,6 +1025,95 @@ describe("registerShellTools — dispatch integration", () => {
     expect(background.function.parameters.properties).toHaveProperty("cwd");
   });
 
+  it("documents the command timeout rule on run_command and its timeoutSec parameter", () => {
+    const registry = new ToolRegistry();
+    registerShellTools(registry, { rootDir: tmp });
+    const spec = registry.specs().find((spec) => spec.function.name === "run_command")!;
+    expect(spec.function.description).toContain("Run a shell command");
+    const timeoutParam = spec.function.parameters.properties?.timeoutSec;
+    expect(timeoutParam?.description).toContain("default 30");
+    expect(timeoutParam?.description).toContain("max 600");
+    expect(timeoutParam?.description).toContain("explicitly only when the default is not enough");
+    expect(timeoutParam?.description).toContain("never guess a runtime");
+    expect(timeoutParam?.description).toContain("increase one step from the failed limit");
+  });
+
+  it("applies the 30-second default and clamps an explicit timeout to one escalation step", async () => {
+    const defaultRegistry = new ToolRegistry();
+    registerShellTools(defaultRegistry, { rootDir: tmp });
+    const defaultSpy = new SpyGate();
+    await defaultRegistry.dispatch("run_command", JSON.stringify({ command: "npm i" }), {
+      confirmationGate: defaultSpy,
+    });
+    expect(defaultSpy.lastCall!.payload).toMatchObject({ timeoutSec: 30 });
+
+    const raisedRegistry = new ToolRegistry();
+    registerShellTools(raisedRegistry, { rootDir: tmp });
+    const raisedSpy = new SpyGate();
+    await raisedRegistry.dispatch(
+      "run_command",
+      JSON.stringify({ command: "npm i", timeoutSec: 9999 }),
+      { confirmationGate: raisedSpy },
+    );
+    expect(raisedSpy.lastCall!.payload).toMatchObject({ timeoutSec: 60 });
+
+    const badSpy = new SpyGate();
+    const badResult = await raisedRegistry.dispatch(
+      "run_command",
+      JSON.stringify({ command: "npm i", timeoutSec: "soon" }),
+      { confirmationGate: badSpy },
+    );
+    expect(badSpy.lastCall).toBeNull();
+    expect(badResult).toMatch(/timeoutSec must be a finite number/);
+  });
+
+  it("lets a retried command climb one timeout step after an actual timeout", async () => {
+    const registry = new ToolRegistry();
+    registerShellTools(registry, { rootDir: tmp, timeoutSec: 1 });
+    await registry.dispatch(
+      "run_command",
+      JSON.stringify({ command: 'node -e "setTimeout(()=>{},5000)"', timeoutSec: 60 }),
+      { confirmationGate: new AutoGate({ type: "run_once" }) },
+    );
+    const spy = new SpyGate();
+    await registry.dispatch(
+      "run_command",
+      JSON.stringify({ command: 'node -e "setTimeout(()=>{},5000)"', timeoutSec: 60 }),
+      { confirmationGate: spy },
+    );
+    expect(spy.lastCall!.payload).toMatchObject({ timeoutSec: 4 });
+  }, 10_000);
+
+  it("describes a host-configured command timeout with the configured default", () => {
+    const registry = new ToolRegistry();
+    registerShellTools(registry, { rootDir: tmp, timeoutSec: 120 });
+    const spec = registry.specs().find((spec) => spec.function.name === "run_command")!;
+    expect(spec.function.parameters.properties?.timeoutSec?.description).toContain("default 120");
+
+    const wild = new ToolRegistry();
+    registerShellTools(wild, { rootDir: tmp, timeoutSec: 9999 });
+    expect(
+      wild.specs().find((spec) => spec.function.name === "run_command")!.function.parameters
+        .properties?.timeoutSec?.description,
+    ).toContain("default 600");
+
+    const invalid = new ToolRegistry();
+    registerShellTools(invalid, { rootDir: tmp, timeoutSec: Number.NaN });
+    expect(
+      invalid.specs().find((spec) => spec.function.name === "run_command")!.function.parameters
+        .properties?.timeoutSec?.description,
+    ).toContain("default 30");
+  });
+
+  it("clamps direct runCommand timeoutSec to the 600-second ceiling and exposes the applied limit", async () => {
+    const r = await runCommand("node -e \"process.stdout.write('ok')\"", {
+      cwd: tmp,
+      timeoutSec: 9999,
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.timeoutSec).toBe(MAX_COMMAND_TIMEOUT_SEC);
+  });
+
   it("advises short, growing wait timeouts and narrows the wait tool", () => {
     const registry = new ToolRegistry();
     registerShellTools(registry, { rootDir: tmp });
@@ -1152,6 +1272,41 @@ describe("formatCommandResult", () => {
     expect(formatCommandResult("sleep 10", { exitCode: null, output: "", timedOut: true })).toBe(
       "$ sleep 10\n[killed after timeout]",
     );
+  });
+
+  it("names the limit and the next step when timeoutSec is present", () => {
+    const out = formatCommandResult("sleep 10", {
+      exitCode: null,
+      output: "",
+      timedOut: true,
+      timeoutSec: 30,
+    });
+    expect(out).toContain("[killed after timeout: 30s limit reached]");
+    expect(out).toContain("do not guess how long the command needs");
+    expect(out).toContain("timeoutSec=60");
+    expect(out).toContain("one step up");
+    expect(out).toContain("making progress");
+    expect(out).toContain("run_background");
+  });
+
+  it("stops escalating at the ceiling and warns about a surviving elevated process", () => {
+    const atCeiling = formatCommandResult("sleep 10", {
+      exitCode: null,
+      output: "",
+      timedOut: true,
+      timeoutSec: MAX_COMMAND_TIMEOUT_SEC,
+    });
+    expect(atCeiling).toContain(`${MAX_COMMAND_TIMEOUT_SEC}s limit reached`);
+    expect(atCeiling).toContain("reached the 600s ceiling");
+    expect(atCeiling).not.toContain("one step up");
+
+    const elevated = formatCommandResult(
+      "sleep 10",
+      { exitCode: null, output: "", timedOut: true, timeoutSec: 30 },
+      { elevated: true },
+    );
+    expect(elevated).toContain("elevated command was force-stopped");
+    expect(elevated).toContain("timeoutSec=60");
   });
 
   it("names a user/loop-stopped run instead of leaving the exit code unknown", () => {

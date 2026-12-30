@@ -282,6 +282,16 @@ describe("runChain integration", () => {
     )!;
     const r = await runChain(chain, opts({ timeoutSec: 0.2 as unknown as number }));
     expect(r.timedOut).toBe(true);
+    expect(r.timeoutSec).toBe(0.2);
+  });
+
+  it("reports the configured timeoutSec on the chain result", async () => {
+    const chain = parseCommandChain(
+      "node -e \"process.stdout.write('a')\" && node -e \"process.stdout.write('b')\"",
+    )!;
+    const r = await runChain(chain, opts({ timeoutSec: 5 }));
+    expect(r.exitCode).toBe(0);
+    expect(r.timeoutSec).toBe(5);
   });
 
   it("streams live output through onOutput as the last pipe segment produces it", async () => {
@@ -313,6 +323,7 @@ describe("runCommand wired with chains", () => {
     );
     expect(r.exitCode).toBe(0);
     expect(r.output).toContain("hi");
+    expect(r.timeoutSec).toBe(10);
   });
 
   it("dispatches a chain through the registered tool when both segments are allowlisted", async () => {

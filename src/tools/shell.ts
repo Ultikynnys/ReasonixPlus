@@ -11,6 +11,12 @@ import {
   askUser,
 } from "../core/pause-gate.js";
 import {
+  COMMAND_TIMEOUT_RANGE,
+  MAX_COMMAND_TIMEOUT_SEC,
+  clampTimeoutSec,
+  parseTimeoutSecArg,
+} from "../core/timeout.js";
+import {
   type OutputFilterKind,
   appendCommandOutputMetric,
   estimateOutputTokens,
@@ -25,6 +31,7 @@ import {
   DEFAULT_TIMEOUT_SEC,
   type RunCommandResult,
   isProcessElevated,
+  nextTimeoutSec,
   runCommandElevated,
 } from "./shell/exec.js";
 import {
@@ -62,6 +69,9 @@ export type {
 // the steer mechanism, which could arrive too late to stop a blind retry.
 export const USER_CANCEL_NOTE =
   "This is an intentional user cancellation: users do this when a task stalls indefinitely or takes too long. Do not blindly retry the same command; check what it was waiting on, adjust, or proceed with the conversation.";
+
+/** Bound the per-command escalation history so a long session cannot grow it without limit. */
+const MAX_ESCALATION_ENTRIES = 100;
 
 /** Root cause for a shell run that stopped before it finished. Every premature
  *  stop must name its cause: a bare `exitCode: null` surfaces to the model as
@@ -125,7 +135,7 @@ import { matchesRuleRegex } from "./shell/rule-regex.js";
 export interface ShellToolsOptions {
   /** Directory to run commands in. Must be an absolute path. */
   rootDir: string;
-  /** Seconds before an individual command is killed. Default: 60. */
+  /** Seconds before an individual command is killed. Default: 30. */
   timeoutSec?: number;
   maxOutputChars?: number;
   /** Getter form is load-bearing — newly-persisted "always allow" prefixes MUST take effect mid-session. */
@@ -185,9 +195,31 @@ export class NeedsConfirmationError extends ToolControlFlowError {
 
 export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptions): ToolRegistry {
   const rootDir = pathMod.resolve(opts.rootDir);
-  const timeoutSec = opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  const timeoutSec = clampTimeoutSec(opts.timeoutSec, COMMAND_TIMEOUT_RANGE);
   const maxOutputChars = opts.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const jobs = opts.jobs ?? new JobRegistry();
+  /** Per-command next timeout step after a run timed out. An explicit timeoutSec may
+   *  climb one step at a time from the limit that failed, never jump straight to the
+   *  ceiling on a guess. */
+  const escalationCeiling = new Map<string, number>();
+  const recordTimeoutOutcome = (
+    cmd: string,
+    result: RunCommandResult,
+    effectiveTimeout: number,
+  ): void => {
+    if (!result.timedOut) {
+      escalationCeiling.delete(cmd);
+      return;
+    }
+    const next = Math.max(escalationCeiling.get(cmd) ?? 0, nextTimeoutSec(effectiveTimeout));
+    escalationCeiling.delete(cmd);
+    escalationCeiling.set(cmd, next);
+    while (escalationCeiling.size > MAX_ESCALATION_ENTRIES) {
+      const oldest = escalationCeiling.keys().next().value;
+      if (oldest === undefined) break;
+      escalationCeiling.delete(oldest);
+    }
+  };
   // Resolved on every dispatch so newly-persisted "always allow"
   // prefixes take effect inside the session that added them, not just
   // on the next launch. Static arrays are wrapped into a constant
@@ -270,7 +302,9 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         },
         timeoutSec: {
           type: "integer",
-          description: `Override the default ${timeoutSec}s timeout for a single command.`,
+          minimum: 1,
+          maximum: MAX_COMMAND_TIMEOUT_SEC,
+          description: `Seconds for this command; default ${timeoutSec}, max ${MAX_COMMAND_TIMEOUT_SEC}. Pass it explicitly only when the default is not enough; after a timeout increase one step from the failed limit; never guess a runtime.`,
         },
         elevate: {
           type: "boolean",
@@ -286,12 +320,31 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
       required: ["command"],
     },
     fn: async (
-      args: { command: string; timeoutSec?: number; elevate?: boolean; persistent?: boolean },
+      args: { command: string; timeoutSec?: unknown; elevate?: boolean; persistent?: boolean },
       ctx,
     ) => {
       const cmd = args.command.trim();
       if (!cmd) throw new Error("run_command: empty command");
-      const effectiveTimeout = Math.max(1, Math.min(600, args.timeoutSec ?? timeoutSec));
+      const baseTimeout = timeoutSec;
+      let requestedTimeout: number | undefined;
+      if (args.timeoutSec !== undefined) {
+        const parsed = parseTimeoutSecArg(args.timeoutSec);
+        if (parsed === null) {
+          throw new Error(
+            `run_command: timeoutSec must be a finite number between 1 and ${MAX_COMMAND_TIMEOUT_SEC} seconds.`,
+          );
+        }
+        requestedTimeout = clampTimeoutSec(parsed, {
+          defaultSec: baseTimeout,
+          maxSec: MAX_COMMAND_TIMEOUT_SEC,
+        });
+      }
+      const allowedExplicit = Math.max(
+        baseTimeout,
+        escalationCeiling.get(cmd) ?? nextTimeoutSec(baseTimeout),
+      );
+      const effectiveTimeout =
+        requestedTimeout === undefined ? baseTimeout : Math.min(requestedTimeout, allowedExplicit);
       const elevate = args.elevate === true;
       const persistent = args.persistent === true;
       if (persistent && elevate) {
@@ -378,11 +431,12 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
           outputFiltering: opts.outputFiltering !== false,
           outputRecovery: opts.outputRecovery,
         });
+        recordTimeoutOutcome(cmd, finalized.result, effectiveTimeout);
         const stopReason = shellStopReason(ctx, finalized.result);
         if (stopReason !== null) {
           return forceStoppedResult(finalized.result, stopReason);
         }
-        return `[elevated]\n${formatCommandResult(cmd, finalized.result)}`;
+        return `[elevated]\n${formatCommandResult(cmd, finalized.result, { elevated: true })}`;
       }
 
       const argv = tokenizeCommand(cmd);
@@ -406,6 +460,7 @@ export function registerShellTools(registry: ToolRegistry, opts: ShellToolsOptio
         outputFiltering: opts.outputFiltering !== false,
         outputRecovery: opts.outputRecovery,
       });
+      recordTimeoutOutcome(cmd, finalized.result, effectiveTimeout);
       const { result, filter, rawText, filteredText } = finalized;
       if (opts.outputTelemetry !== false) {
         try {
@@ -865,9 +920,15 @@ function exposeRecoveryWhenNeeded(
   return expose ? result : { ...result, recovery: undefined };
 }
 
-export function formatCommandResult(cmd: string, r: RunCommandResult): string {
+export function formatCommandResult(
+  cmd: string,
+  r: RunCommandResult,
+  opts: { elevated?: boolean } = {},
+): string {
   const header = r.timedOut
-    ? `$ ${cmd}\n[killed after timeout]`
+    ? r.timeoutSec !== undefined
+      ? `$ ${cmd}\n[killed after timeout: ${r.timeoutSec}s limit reached]`
+      : `$ ${cmd}\n[killed after timeout]`
     : r.aborted
       ? `$ ${cmd}\n[stopped before completion: the run was cancelled (user stop / turn interrupt), not a command failure]`
       : `$ ${cmd}\n[exit ${r.exitCode ?? "?"}]`;
@@ -879,6 +940,20 @@ export function formatCommandResult(cmd: string, r: RunCommandResult): string {
     notes.push(`[full output: ${r.recovery.path}${incomplete}]`);
   } else if (r.recoveryError) {
     notes.push(`[output recovery failed: ${r.recoveryError}]`);
+  }
+  if (r.timedOut && r.timeoutSec !== undefined) {
+    const elevatedNote = opts.elevated
+      ? " The elevated command was force-stopped; verify its side effects before retrying."
+      : "";
+    if (r.timeoutSec >= MAX_COMMAND_TIMEOUT_SEC) {
+      notes.push(
+        `[timeout: the command reached the ${MAX_COMMAND_TIMEOUT_SEC}s ceiling.${elevatedNote} Do not retry with a longer timeout: narrow the command or use run_background for long-running work.]`,
+      );
+    } else {
+      notes.push(
+        `[timeout: do not guess how long the command needs.${elevatedNote} Retry with timeoutSec=${nextTimeoutSec(r.timeoutSec)} (one step up) only if it was making progress, or use run_background for long-running work.]`,
+      );
+    }
   }
   return [header, r.output, ...notes].filter(Boolean).join("\n");
 }

@@ -11,6 +11,14 @@ import {
   modelUsableFor,
   pickFallbackModel,
 } from "../config.js";
+import {
+  DEFAULT_SUBAGENT_TIMEOUT_SEC,
+  MAX_SUBAGENT_TIMEOUT_SEC,
+  SUBAGENT_TIMEOUT_RANGE,
+  clampTimeoutSec,
+  parseTimeoutSecArg,
+} from "../core/timeout.js";
+import { deadlineSignal } from "../core/with-deadline.js";
 import type { ResolvedHook } from "../hooks.js";
 import { CacheFirstLoop } from "../loop.js";
 import { CONTEXT_FOLD_RULE } from "../loop/compaction.js";
@@ -23,6 +31,7 @@ import { ImmutablePrefix } from "../memory/runtime.js";
 import { timestampSuffix } from "../memory/session.js";
 import { OPENCODE_REQUIRED_TOOL } from "../opencode-identity.js";
 import {
+  COMMAND_TIMEOUT_RULE,
   DELEGATION_TRIGGER,
   DELEGATION_WAVE_RULE,
   NEGATIVE_CLAIM_RULE,
@@ -35,6 +44,8 @@ import {
 import { resolveContextTokens } from "../telemetry/stats.js";
 import { ToolRegistry } from "../tools.js";
 import { mergeSignals } from "./jobs.js";
+
+export { DEFAULT_SUBAGENT_TIMEOUT_SEC, MAX_SUBAGENT_TIMEOUT_SEC };
 
 /** Side-channel — subagents run inside a tool-dispatch frame, can't go through parent's `LoopEvent` stream. */
 export interface SubagentEvent {
@@ -165,6 +176,9 @@ export interface SpawnSubagentOptions {
   sink?: SubagentSink;
   /** Forwarded into the child loop so parent Esc cancels nested work. */
   parentSignal?: AbortSignal;
+  /** Wall-clock limit for this run in seconds. Defaults to DEFAULT_SUBAGENT_TIMEOUT_SEC
+   *  and is clamped to [1, MAX_SUBAGENT_TIMEOUT_SEC]. */
+  timeoutSec?: number;
   skillName?: string;
   parentCallId?: string;
   parentTurn?: number;
@@ -208,6 +222,8 @@ export interface SubagentResult {
   /** The provider's quota/credits ran out, so replaying this model cannot help.
    *  The spawn site walks the configured backup models while this is set. */
   quotaExhausted?: boolean;
+  /** The run hit its wall-clock limit (not a parent/cancel abort) and was stopped. */
+  timedOut?: boolean;
 }
 
 export interface SubagentToolOptions {
@@ -300,6 +316,12 @@ export function allowListCovers(allow: Iterable<string>, toolName: string): bool
   return false;
 }
 
+/** Clamp an explicit subagent wall-clock limit to a schema-valid integer in
+ *  [1, MAX_SUBAGENT_TIMEOUT_SEC]. NaN falls back to the default; infinities clamp. */
+export function clampSubagentTimeoutSec(timeoutSec: number | undefined): number {
+  return clampTimeoutSec(timeoutSec, SUBAGENT_TIMEOUT_RANGE);
+}
+
 /** The one stop that kills a run outright instead of forcing an answer out of it —
  *  the single predicate behind both the error text and the `terminated` flag. */
 function isRepetitionGuardStop(cause: WarningCause | undefined): boolean {
@@ -330,7 +352,6 @@ function stepOrAbandon<T>(
         settle();
         resolve(null);
       }, ABANDON_GRACE_MS);
-      grace.unref?.();
     };
     // An abort that landed before this step started still applies: a listener alone
     // would never fire for a signal that is already aborted.
@@ -358,6 +379,8 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
   // denominator the UI's ctx meter displays are the same number the tab runs on.
   const contextMax = resolveContextTokens(model, opts.inherited?.ctxMaxOverride);
   const maxResultChars = opts.maxResultChars ?? DEFAULT_MAX_RESULT_CHARS;
+  const timeoutSec = clampSubagentTimeoutSec(opts.timeoutSec);
+  const timeoutMessage = `subagent timed out after ${timeoutSec}s`;
   const sink = opts.sink;
   const skillName = opts.skillName;
   const parentCallId = opts.parentCallId;
@@ -434,8 +457,11 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
         NEVER_INHERITED_TOOLS,
       )
     : forkRegistryExcluding(opts.parentRegistry, NEVER_INHERITED_TOOLS);
+  const childSystem = childTools.has("run_command")
+    ? `${opts.system}\n\n${COMMAND_TIMEOUT_RULE}`
+    : opts.system;
   const childPrefix = new ImmutablePrefix({
-    system: opts.system,
+    system: childSystem,
     toolSpecs: childTools.specs({ acceptsImages: acceptsImages(model) }),
   });
   const childLoop = new CacheFirstLoop({
@@ -463,24 +489,31 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     // A plan belongs to the session that authored it: no injection, no adoption.
     planContext: false,
   });
-  // Wire parent-abort → child-abort. Two pitfalls we have to handle:
+  // Wire the merged deadline/parent signal to child-abort. Two pitfalls we have to
+  // handle:
   //
-  //   1. `addEventListener("abort", ...)` does NOT fire for a signal
-  //      that's already aborted (the abort event has already been
-  //      dispatched once and `once: true` is moot). If the parent
-  //      aborted between dispatch entry and our listener attach,
-  //      the listener stays silent forever and the child runs free.
-  //      → Check `.aborted` synchronously and forward immediately.
+  //   1. `addEventListener("abort", ...)` does NOT fire for a signal that's already
+  //      aborted (the abort event has already been dispatched once and `once: true`
+  //      is moot). If the parent or the deadline aborted between dispatch entry and
+  //      our listener attach, the listener stays silent forever and the child runs
+  //      free. Check `.aborted` synchronously and forward immediately.
   //
-  //   2. childLoop.step() reassigns its internal _turnAbort at the
-  //      top of step(). loop.ts forwards prior aborted state into
-  //      the fresh controller, so abort() called BEFORE step() runs
-  //      still kills the new step at iter 0.
-  const onParentAbort = () => childLoop.abort();
-  if (opts.parentSignal?.aborted) {
+  //   2. childLoop.step() reassigns its internal _turnAbort at the top of step().
+  //      loop.ts forwards prior aborted state into the fresh controller, so abort()
+  //      called BEFORE step() runs still kills the new step at iter 0.
+  const deadline = deadlineSignal(timeoutSec * 1000, timeoutMessage, opts.parentSignal);
+  // Latch which source fired first: a parent/cancel abort can win the race and
+  // the deadline timer can still elapse during the grace period afterwards.
+  let stoppedByDeadline = false;
+  const onAbort = () => {
+    stoppedByDeadline = deadline.timedOut();
+    childLoop.abort();
+  };
+  if (deadline.signal.aborted) {
+    stoppedByDeadline = deadline.timedOut();
     childLoop.abort();
   } else {
-    opts.parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+    deadline.signal.addEventListener("abort", onAbort, { once: true });
   }
 
   let final = "";
@@ -565,7 +598,7 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
   let abandoned = false;
   try {
     while (true) {
-      const next = await stepOrAbandon(steps, opts.parentSignal);
+      const next = await stepOrAbandon(steps, deadline.signal);
       if (next === null) {
         abandoned = true;
         break;
@@ -631,11 +664,11 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
         }
         if (ev.forcedSummary) {
           // forcedSummary marks a placeholder final rather than a real answer.
-          // A user-abort placeholder ("aborted by user (Esc)…") is useless to a
-          // parent loop — route it to `error`; otherwise keep the content.
-          if (opts.parentSignal?.aborted) {
+          // A parent-abort placeholder is routed to `error`; a deadline stop owns
+          // the outcome below and must never turn its placeholder into a final.
+          if (opts.parentSignal?.aborted && !stoppedByDeadline) {
             errorMessage = ev.content?.trim() || "subagent aborted before producing an answer";
-          } else {
+          } else if (!stoppedByDeadline) {
             final = ev.content ?? "";
             forcedSummaryFired = true;
           }
@@ -662,7 +695,8 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     errorMessage = (err as Error).message;
   } finally {
     clearInterval(heartbeat);
-    opts.parentSignal?.removeEventListener("abort", onParentAbort);
+    deadline.signal.removeEventListener("abort", onAbort);
+    deadline.cancel();
     if (abandoned) {
       // The child is still inside a step that outlived its own abort. Ask it to close and
       // leave it there: the parent's turn must not wait on a tool call that never returns,
@@ -671,13 +705,21 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
       if (closed) void closed.catch(() => undefined);
     }
   }
+  const timedOut = stoppedByDeadline;
+  if (timedOut) {
+    // The deadline owns the outcome: a forced abort placeholder or partial stream
+    // is not a final answer, and the run must report why it stopped.
+    final = "";
+    forcedSummaryFired = false;
+    errorMessage = timeoutMessage;
+  }
   // The loop yields `done` without an `error` event when its API call
   // is aborted mid-flight (intentional UX — see the matching catch in
   // CacheFirstLoop.step). From a SUBAGENT consumer's perspective that
   // still counts as a failure: no answer came back, the parent has
   // nothing to render. Synthesize an error so `success: false` and the
   // UI surfaces the abort instead of returning empty output.
-  if (!final && streamedContent.trim() && stopReason) {
+  if (!timedOut && !final && streamedContent.trim() && stopReason) {
     // Content already streamed is real work: keep it as the partial result for
     // ANY stop. A loop-initiated stop carries no error text here, so the reason
     // rides alongside instead of replacing it.
@@ -688,7 +730,7 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
   // The repetition guard terminated this run: it is lost by construction, and the
   // guard firing is the ONE stop allowed to carry no answer. Prompting a
   // degenerate run again is exactly how the tokens get burned.
-  if (!final && isRepetitionGuardStop(stopCause)) {
+  if (!timedOut && !final && isRepetitionGuardStop(stopCause)) {
     errorMessage = stopReason
       ? `subagent terminated by the repetition guard: ${stopReason}`
       : "subagent terminated by the repetition guard";
@@ -742,6 +784,7 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     ...(stopReason ? { stopReason } : {}),
     ...(stopCause ? { stopCause } : {}),
     ...(quotaExhausted ? { quotaExhausted: true } : {}),
+    ...(timedOut ? { timedOut: true } : {}),
   };
 }
 
@@ -773,6 +816,7 @@ export function formatSubagentResult(r: SubagentResult): string {
     // Derived, not a second flag to keep in sync: the guard is the only stop that
     // kills a run outright.
     ...(isRepetitionGuardStop(r.stopCause) ? { terminated: true } : {}),
+    ...(r.timedOut ? { timed_out: true } : {}),
   };
   if (r.forcedSummary) {
     return JSON.stringify({
@@ -844,7 +888,7 @@ export function registerSubagentTool(
   parentRegistry.register({
     name: SUBAGENT_TOOL_NAME,
     parallelSafe: true,
-    description: `Run one subtask in an isolated subagent and return only its final answer. It shares your sandbox, safety rules and run settings but sees none of your conversation, so put everything needed in 'task'. ${DELEGATION_TRIGGER} ${DELEGATION_WAVE_RULE}`,
+    description: `Run one subtask in an isolated subagent and return only its final answer. It shares your sandbox, safety rules and run settings but sees none of your conversation, so put everything needed in 'task'. ${DELEGATION_TRIGGER} ${DELEGATION_WAVE_RULE} ${DEFAULT_SUBAGENT_TIMEOUT_SEC}-second default wall-clock limit per spawn; raise timeoutSec only when needed.`,
     parameters: {
       type: "object",
       properties: {
@@ -859,10 +903,16 @@ export function registerSubagentTool(
           description:
             "Optional tool whitelist, e.g. ['read_file','search_content'] or ['ghidra_*'] for a server. Omit for all tools except delegation and plan tools.",
         },
+        timeoutSec: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_SUBAGENT_TIMEOUT_SEC,
+          description: `Wall-clock limit. Default ${DEFAULT_SUBAGENT_TIMEOUT_SEC}, max ${MAX_SUBAGENT_TIMEOUT_SEC}. Pass it explicitly only when genuinely needed; after a timeout raise one modest step from the failed limit; never guess durations.`,
+        },
       },
       required: ["task"],
     },
-    fn: async (args: { task?: unknown; tools?: unknown }, ctx) => {
+    fn: async (args: { task?: unknown; tools?: unknown; timeoutSec?: unknown }, ctx) => {
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (!task) {
         return JSON.stringify({
@@ -874,9 +924,26 @@ export function registerSubagentTool(
             (name): name is string => typeof name === "string" && name.trim() !== "",
           )
         : [];
+      let timeoutSec: number | undefined;
+      if (args.timeoutSec !== undefined) {
+        const parsed = parseTimeoutSecArg(args.timeoutSec);
+        if (parsed === null) {
+          return JSON.stringify({
+            error: `spawn_subagent timeoutSec must be a finite number between 1 and ${MAX_SUBAGENT_TIMEOUT_SEC} seconds.`,
+          });
+        }
+        timeoutSec = clampSubagentTimeoutSec(parsed);
+      }
+      // One wall-clock budget covers the primary and any quota failover, so the
+      // advertised limit is the tool call's total limit, not per attempt.
+      const initialTimeoutSec = timeoutSec ?? DEFAULT_SUBAGENT_TIMEOUT_SEC;
+      const deadlineAt = Date.now() + initialTimeoutSec * 1000;
       /** One spawn attempt on `model`, with its per-spawn bookkeeping. Split out so
        *  the quota fallback below can re-spawn without duplicating any of it. */
-      const runSpawn = async (spawnModel: string): Promise<SubagentResult> => {
+      const runSpawn = async (
+        spawnModel: string,
+        attemptTimeoutSec: number,
+      ): Promise<SubagentResult> => {
         const effort = resolveEffort();
         const result = await spawnSubagent({
           client: resolveClient(spawnModel),
@@ -898,6 +965,7 @@ export function registerSubagentTool(
           ...(ctx?.turn !== undefined ? { parentTurn: ctx.turn } : {}),
           ...(ctx?.waveSize !== undefined ? { waveSize: ctx.waveSize } : {}),
           parentSignal: mergeSignals(ctx?.signal, ctx?.cancelSignal),
+          timeoutSec: attemptTimeoutSec,
           inherited: opts.inherited?.(),
           acceptsImages: opts.acceptsImages,
         });
@@ -925,16 +993,19 @@ export function registerSubagentTool(
       const fallbacks = loadFallbackModels(opts.configPath);
       const primaryModel = resolveModel();
       const triedModels = new Set([primaryModel]);
-      let result = await runSpawn(primaryModel);
-      while (canReroute && result.quotaExhausted && !result.output.trim()) {
+      let result = await runSpawn(primaryModel, initialTimeoutSec);
+      while (canReroute && result.quotaExhausted && !result.timedOut && !result.output.trim()) {
         if (ctx?.signal?.aborted || ctx?.cancelSignal?.aborted) break;
         const next = pickFallbackModel(fallbacks, triedModels, (candidate) =>
           modelUsableFor(candidate, opts.configPath),
         );
         if (!next) break;
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 1_000) break;
+        const remainingSec = Math.max(1, Math.floor(remainingMs / 1000));
         triedModels.add(next);
         try {
-          result = await runSpawn(next);
+          result = await runSpawn(next, remainingSec);
         } catch (err) {
           // Building or running THIS backup threw (e.g. its provider credential
           // vanished between the screen and the spawn). That is a fact about one

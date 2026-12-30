@@ -16,8 +16,10 @@ import {
   FOLD_NOTICE_PREFIX,
 } from "../src/loop/compaction.js";
 import {
+  COMMAND_TIMEOUT_RULE,
   DELEGATION_TRIGGER,
   NO_EFFORT_LIMIT_RULE,
+  SUBAGENT_TIMEOUT_RULE,
   TIME_STAMP_RULE,
 } from "../src/prompt-fragments.js";
 import { unsetEnv } from "./support/env-sandbox.js";
@@ -213,6 +215,14 @@ describe("codeSystemPrompt", () => {
     expect(CODE_SYSTEM_PROMPT).toContain("Never emulate waiting through shell sleep commands");
   });
 
+  it("states the run_command timeout contract inside the Processes section", () => {
+    expect(CODE_SYSTEM_PROMPT).toContain(COMMAND_TIMEOUT_RULE);
+    expect(CODE_SYSTEM_PROMPT).toContain("30-second default time limit");
+    const out = codeSystemPrompt(root);
+    expect(out.indexOf(COMMAND_TIMEOUT_RULE)).toBeGreaterThan(out.indexOf("# Processes"));
+    expect(out.indexOf(COMMAND_TIMEOUT_RULE)).toBeLessThan(out.indexOf("# Completion"));
+  });
+
   it("keeps comments minimal, honest, and free of narration", () => {
     expect(CODE_SYSTEM_PROMPT).toMatch(/\n# Comments\n/);
     expect(CODE_SYSTEM_PROMPT).toMatch(/Default to no comments/);
@@ -324,6 +334,14 @@ describe("codeSystemPrompt", () => {
       expect(out).toContain("Choose delegation by the shape of the task");
       expect(out).not.toContain("one budget that matters");
       expect(out).not.toContain("trail you do not need to keep");
+    });
+
+    it("renders the subagent timeout rule only for an opted-in session", () => {
+      const off = codeSystemPrompt(root, { configPath: cfgPath });
+      const on = codeSystemPrompt(root, { configPath: cfgPath, subagentsEnabled: true });
+      expect(on).toContain(SUBAGENT_TIMEOUT_RULE);
+      expect(on).toContain("300-second default wall-clock limit");
+      expect(off).not.toContain(SUBAGENT_TIMEOUT_RULE);
     });
 
     it("keeps the disabled prompt free of the section's scar", () => {
