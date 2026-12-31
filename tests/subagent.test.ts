@@ -876,13 +876,13 @@ describe("subagent wall-clock timeout", () => {
     const parent = new ToolRegistry();
     registerSubagentTool(parent, { client: makeClient([{ content: "ok" }]) });
     const spec = parent.specs().find((s) => s.function.name === "spawn_subagent");
-    expect(spec?.function.description).toContain("300-second default wall-clock limit");
+    expect(spec?.function.description).toContain("1200-second default wall-clock limit");
     const timeoutParam = spec?.function.parameters.properties?.timeoutSec;
     expect(timeoutParam?.type).toBe("integer");
     expect(timeoutParam?.minimum).toBe(1);
     expect(timeoutParam?.maximum).toBe(MAX_SUBAGENT_TIMEOUT_SEC);
     const description = String(timeoutParam?.description ?? "");
-    expect(description).toContain("Default 300");
+    expect(description).toContain("Default 1200");
     expect(description).toContain("max 1800");
     expect(description).toMatch(/explicitly only when genuinely needed/);
     expect(description).toMatch(/never guess durations/);

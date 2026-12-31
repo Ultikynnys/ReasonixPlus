@@ -52,6 +52,12 @@ describe("settings_save wiring", () => {
     expect(fieldBranch("soundPackId")).toContain("emitSettings");
   });
 
+  it("persists a picked subagent effort into the session's model prefs", () => {
+    const effort = fieldBranch("subagentEffort");
+    expect(effort).toContain("tab.currentSubagentEffort = msg.subagentEffort");
+    expect(effort).toContain("persistSessionModelPrefs(tab)");
+  });
+
   it("clamps a live trigger through the per-model policy, not the raw saved value", () => {
     const trigger = fieldBranch("autoCompactTrigger");
     expect(trigger).toContain("effectiveAutoCompactTrigger(");

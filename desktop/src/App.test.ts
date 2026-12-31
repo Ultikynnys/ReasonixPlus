@@ -2108,11 +2108,13 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
         recentWorkspaces: [],
         model: "deepseek-v4-pro",
         subagentModel: "deepseek-v4-flash",
+        subagentEffort: "low",
         version: "0.50.1",
       },
     });
     expect(fromEvent.settings?.model).toBe("deepseek-v4-pro");
     expect(fromEvent.settings?.subagentModel).toBe("deepseek-v4-flash");
+    expect(fromEvent.settings?.subagentEffort).toBe("low");
     // The custom quick-send list must survive the $settings round-trip, or the
     // composer's quick-send dropdown loses the user's actions (regression: the
     // quick-send list was dropped from the reducer).
@@ -2132,9 +2134,10 @@ describe("Desktop App reducer — ApprovalPrompt integration", () => {
     };
     const patched = reduce(base, {
       t: "settings_patch",
-      patch: { subagentModel: "gpt-5.6-sol" },
+      patch: { subagentModel: "gpt-5.6-sol", subagentEffort: "low" },
     });
     expect(patched.settings?.subagentModel).toBe("gpt-5.6-sol");
+    expect(patched.settings?.subagentEffort).toBe("low");
 
     // Absent subagentModel = subagents follow the main model.
     const noOverride = reduce(initialState(), {

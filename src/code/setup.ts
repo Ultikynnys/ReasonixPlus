@@ -62,8 +62,8 @@ export interface CodeToolsetOpts {
   /** Per-tab subagent model, resolved lazily at spawn time via a getter so a
    *  change applies to the next spawn without rebuilding the toolset. */
   subagentModel?: () => string;
-  /** The session's thinking budget, read at spawn time so a child reasons at the
-   *  same effort as the chat that spawned it. */
+  /** The session's subagent reasoning budget, read at spawn time so a child reasons
+   *  at the effort the user selected for subagents. */
   subagentEffort?: () => ReasoningEffort;
   /** Live inherited-loop options (window cap, compaction trigger, iteration/output
    *  caps, tool hooks), read at spawn time for the same reason: a mid-session change

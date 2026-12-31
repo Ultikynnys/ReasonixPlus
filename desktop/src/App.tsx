@@ -4408,6 +4408,14 @@ const TabRuntime = memo(function TabRuntime({
     [saveSettings, appendNotice],
   );
 
+  const applySubagentEffort = useCallback(
+    (subagentEffort: ReasoningEffort) => {
+      saveSettings({ subagentEffort });
+      appendNotice(t("app.toast.subagentEffortSwitched", { effort: subagentEffort }));
+    },
+    [saveSettings, appendNotice],
+  );
+
   const applyEditMode = useCallback(
     (mode: Settings["editMode"]) => {
       saveSettings({ editMode: mode });
@@ -5653,7 +5661,11 @@ const TabRuntime = memo(function TabRuntime({
                 subagentsEnabled={state.settings?.subagents ?? false}
                 sessionName={state.currentSession}
                 reasoningEffort={state.settings?.reasoningEffort ?? "high"}
+                subagentEffort={state.settings?.subagentEffort}
                 supportedEfforts={state.settings?.modelEndpoint?.reasoningEfforts}
+                subagentSupportedEfforts={
+                  state.settings?.subagentModelEndpoint?.reasoningEfforts
+                }
                 ollamaModels={ollamaModels}
                 ollamaModelsError={ollamaModelsError ?? undefined}
                 ollamaHiddenCount={ollamaHiddenCount}
@@ -5678,6 +5690,7 @@ const TabRuntime = memo(function TabRuntime({
                   );
                 }}
                 onEffortChange={applyReasoningEffort}
+                onSubagentEffortChange={applySubagentEffort}
                 editMode={state.settings?.editMode ?? "follow"}
                 onEditModeChange={applyEditMode}
                 workspaceDir={state.settings?.workspaceDir}

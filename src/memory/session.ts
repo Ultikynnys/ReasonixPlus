@@ -158,6 +158,8 @@ export interface SessionMeta {
   reasoningEffort?: ReasoningEffort;
   /** Per-tab subagent model the conversation last ran with — same resume semantics as `model`. Only the desktop UI's subagent selector writes this. */
   subagentModel?: string;
+  /** Subagent reasoning effort the conversation last ran with — absent = subagents inherit `reasoningEffort`. */
+  subagentEffort?: ReasoningEffort;
   /** Per-session MCP enable/disable — an absolute snapshot of the Settings → MCP
    *  default taken at mint. Absent on older sessions: those follow the current
    *  default. Desktop "Duplicate session" copies the source session's value. */
@@ -1082,9 +1084,12 @@ export interface ModelPrefs {
   /** Explicit per-tab subagent model override. `undefined` = subagents follow
    *  the main agent's model. */
   subagentModel?: string;
+  /** Explicit subagent effort override. `undefined` = subagents follow the
+   *  session's main reasoning effort. */
+  subagentEffort?: ReasoningEffort;
 }
 
-/** Pick the conversation's stored model/effort/subagent-model triple, validated
+/** Pick the conversation's stored model/effort/subagent model and effort, validated
  *  against the stored types; anything missing or malformed falls back to the
  *  caller's current defaults. Kept pure so desktop restore logic is testable. */
 export function resolveSessionModelPrefs(meta: SessionMeta, fallback: ModelPrefs): ModelPrefs {
@@ -1097,6 +1102,9 @@ export function resolveSessionModelPrefs(meta: SessionMeta, fallback: ModelPrefs
       typeof meta.subagentModel === "string" && meta.subagentModel.trim()
         ? meta.subagentModel.trim()
         : fallback.subagentModel,
+    subagentEffort: isReasoningEffort(meta.subagentEffort)
+      ? meta.subagentEffort
+      : fallback.subagentEffort,
   };
 }
 

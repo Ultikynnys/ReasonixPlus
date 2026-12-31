@@ -58,4 +58,41 @@ describe("Composer reasoning-effort menu", () => {
     fireEvent.click(high);
     expect(onEffortChange).toHaveBeenCalledWith("high");
   });
+
+  it("shows and edits the subagent effort when the model picker targets the subagent", () => {
+    const onEffortChange = vi.fn();
+    const onSubagentEffortChange = vi.fn();
+    const { container } = render(
+      <Composer
+        {...baseProps}
+        subagentsEnabled
+        modelLabel="deepseek-v4-flash"
+        subagentModelLabel="deepseek-v4-pro"
+        reasoningEffort="low"
+        subagentEffort="max"
+        supportedEfforts={["low", "high"]}
+        subagentSupportedEfforts={["medium", "max"]}
+        onEffortChange={onEffortChange}
+        onSubagentEffortChange={onSubagentEffortChange}
+      />,
+    );
+
+    const effort = screen.getByTitle("Switch reasoning effort");
+    expect(effort.getAttribute("data-pill-tag")).toBe("ME");
+    expect(effort.textContent).toContain("low");
+
+    fireEvent.click(container.querySelector(".model-pill:not(.effort-pill):not(.mode-pill)")!);
+    fireEvent.click(container.querySelectorAll(".model-menu-tab")[1]!);
+
+    expect(effort.getAttribute("data-pill-tag")).toBe("SE");
+    expect(effort.textContent).toContain("max");
+    fireEvent.click(effort);
+    expect(menuLabels()).toEqual(["medium", "max"]);
+    const medium = Array.from(document.querySelectorAll(".effort-menu-list .popup-item")).find(
+      (item) => item.querySelector(".cmd")?.textContent === "medium",
+    )!;
+    fireEvent.click(medium);
+    expect(onSubagentEffortChange).toHaveBeenCalledWith("medium");
+    expect(onEffortChange).not.toHaveBeenCalled();
+  });
 });

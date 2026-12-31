@@ -992,16 +992,22 @@ describe("session persistence", () => {
 
   it("session meta round-trips model + reasoningEffort", () => {
     ensureSessionDir("prefs");
-    patchSessionMeta("prefs", { model: "deepseek-v4-pro", reasoningEffort: "max" });
+    patchSessionMeta("prefs", {
+      model: "deepseek-v4-pro",
+      reasoningEffort: "max",
+      subagentEffort: "low",
+    });
     expect(loadSessionMeta("prefs")).toMatchObject({
       model: "deepseek-v4-pro",
       reasoningEffort: "max",
+      subagentEffort: "low",
     });
     // An unrelated later patch must not clobber the stored prefs.
     patchSessionMeta("prefs", { summary: "hello" });
     expect(loadSessionMeta("prefs")).toMatchObject({
       model: "deepseek-v4-pro",
       reasoningEffort: "max",
+      subagentEffort: "low",
       summary: "hello",
     });
   });
@@ -1079,13 +1085,19 @@ describe("resolveSessionModelPrefs", () => {
   it("prefers the stored model + effort + subagent override when present", () => {
     expect(
       resolveSessionModelPrefs(
-        { model: "deepseek-v4-pro", reasoningEffort: "max", subagentModel: "deepseek-v4-pro" },
+        {
+          model: "deepseek-v4-pro",
+          reasoningEffort: "max",
+          subagentModel: "deepseek-v4-pro",
+          subagentEffort: "low",
+        },
         fallback,
       ),
     ).toEqual({
       model: "deepseek-v4-pro",
       reasoningEffort: "max",
       subagentModel: "deepseek-v4-pro",
+      subagentEffort: "low",
     });
   });
 
@@ -1116,13 +1128,19 @@ describe("resolveSessionModelPrefs", () => {
     ).toEqual(fallback);
     expect(
       resolveSessionModelPrefs(
-        { model: "  deepseek-v4-pro  ", reasoningEffort: 42, subagentModel: 7 },
+        {
+          model: "  deepseek-v4-pro  ",
+          reasoningEffort: 42,
+          subagentModel: 7,
+          subagentEffort: "ultra",
+        },
         fallback,
       ),
     ).toEqual({
       model: "deepseek-v4-pro",
       reasoningEffort: "high",
       subagentModel: undefined,
+      subagentEffort: undefined,
     });
   });
 });

@@ -2,7 +2,7 @@
 
 export const COMMAND_TIMEOUT_SEC = 30;
 export const MAX_COMMAND_TIMEOUT_SEC = 600;
-export const DEFAULT_SUBAGENT_TIMEOUT_SEC = 300;
+export const DEFAULT_SUBAGENT_TIMEOUT_SEC = 1200;
 export const MAX_SUBAGENT_TIMEOUT_SEC = 1800;
 
 export interface TimeoutRange {

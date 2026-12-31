@@ -438,10 +438,13 @@ export function Composer({
   subagentsEnabled = false,
   sessionName,
   reasoningEffort,
+  subagentEffort,
   supportedEfforts,
+  subagentSupportedEfforts,
   onModelChange,
   onSubagentModelChange = () => {},
   onEffortChange,
+  onSubagentEffortChange = () => {},
   editMode,
   onEditModeChange,
   /** Dynamically fetched Ollama models (`GET {base}/models`) — rendered as a scrollable
@@ -514,14 +517,20 @@ export function Composer({
    *  disabled — the Parameters tab owns the session toggle. */
   subagentsEnabled?: boolean;
   reasoningEffort: ReasoningEffort;
+  /** Subagent reasoning effort. Absent = subagents follow the model effort. */
+  subagentEffort?: ReasoningEffort;
   /** Effort levels the active model accepts. The menu offers only these and
    *  the pill shows the clamped value. Undefined = all levels apply; empty =
    *  the model has no effort control (pill disabled). */
   supportedEfforts?: readonly ReasoningEffort[];
+  /** Effort levels the subagent model accepts; falls back to `supportedEfforts`. */
+  subagentSupportedEfforts?: readonly ReasoningEffort[];
   onModelChange: (model: string) => void;
   /** Called when the user picks a model in the subagent tab. */
   onSubagentModelChange?: (model: string) => void;
   onEffortChange: (effort: ReasoningEffort) => void;
+  /** Called when the user picks an effort while the model pill targets the subagent. */
+  onSubagentEffortChange?: (effort: ReasoningEffort) => void;
   editMode: EditMode;
   onEditModeChange: (mode: EditMode) => void;
   /** Dynamically fetched Ollama models (raw ids, e.g. `llama3.1:latest`). */
@@ -593,12 +602,6 @@ export function Composer({
    *  disabled (grayed out) when none are installed. */
   voiceAvailable?: boolean;
 }) {
-  const effortControlDisabled = supportedEfforts !== undefined && supportedEfforts.length === 0;
-  const efforts = supportedEfforts && supportedEfforts.length > 0 ? supportedEfforts : EFFORTS;
-  const displayEffort =
-    supportedEfforts && supportedEfforts.length > 0
-      ? (clampReasoningEffort(supportedEfforts, reasoningEffort) ?? reasoningEffort)
-      : reasoningEffort;
   // The interrupt button throbs while an abort is in flight, clearing once the
   // turn actually stops.
   const [interrupting, startInterrupt] = usePendingStop(!busy);
@@ -618,7 +621,22 @@ export function Composer({
   // The pill shows the target it will edit: that target's model, and the notch letter
   // that names it, so the closed control never claims to hold the other one.
   const modelTarget = resolveModelTarget(modelTab, subagentsEnabled);
-  const pillModel = modelTarget === "subagent" ? subagentModelLabel : modelLabel;
+  const editingSubagent = modelTarget === "subagent";
+  const pillModel = editingSubagent ? subagentModelLabel : modelLabel;
+  // The effort pill edits whichever target the model pill is on, so its notch and
+  // value change with the model target instead of always naming the main model.
+  const activeSupportedEfforts = editingSubagent
+    ? (subagentSupportedEfforts ?? supportedEfforts)
+    : supportedEfforts;
+  const activeEffort = editingSubagent ? (subagentEffort ?? reasoningEffort) : reasoningEffort;
+  const effortControlDisabled =
+    activeSupportedEfforts !== undefined && activeSupportedEfforts.length === 0;
+  const efforts =
+    activeSupportedEfforts && activeSupportedEfforts.length > 0 ? activeSupportedEfforts : EFFORTS;
+  const displayEffort =
+    activeSupportedEfforts && activeSupportedEfforts.length > 0
+      ? (clampReasoningEffort(activeSupportedEfforts, activeEffort) ?? activeEffort)
+      : activeEffort;
   const toggleMenu = (id: MenuId) => {
     setOpenMenu((cur) => (cur === id ? null : id));
   };
@@ -1410,7 +1428,7 @@ export function Composer({
               <button
                 type="button"
                 className="model-pill effort-pill"
-                data-pill-tag="E"
+                data-pill-tag={editingSubagent ? "SE" : "ME"}
                 disabled={effortControlDisabled}
                 onClick={() => {
                   if (!effortControlDisabled) toggleMenu("effort");
@@ -1431,7 +1449,8 @@ export function Composer({
                         desc={t(`effort.${e}Desc` as TKey)}
                         active={e === displayEffort}
                         onPick={() => {
-                          onEffortChange(e);
+                          if (editingSubagent) onSubagentEffortChange(e);
+                          else onEffortChange(e);
                           closeMenu();
                         }}
                       />

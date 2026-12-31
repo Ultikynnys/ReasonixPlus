@@ -340,7 +340,7 @@ describe("codeSystemPrompt", () => {
       const off = codeSystemPrompt(root, { configPath: cfgPath });
       const on = codeSystemPrompt(root, { configPath: cfgPath, subagentsEnabled: true });
       expect(on).toContain(SUBAGENT_TIMEOUT_RULE);
-      expect(on).toContain("300-second default wall-clock limit");
+      expect(on).toContain("1200-second default wall-clock limit");
       expect(off).not.toContain(SUBAGENT_TIMEOUT_RULE);
     });
 

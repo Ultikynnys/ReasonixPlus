@@ -2172,6 +2172,7 @@ function emitSettings(tab: Tab, opts: { turnReleased?: boolean } = {}): void {
       webSearchEngine: readWebSearchEngine(),
       searchSettings: collectSearchSettings(config),
       subagentModel: tab.currentSubagentModel,
+      subagentEffort: effectiveSubagentEffort(tab),
       mailProvider: config.mailProvider ?? MailProvider.Outlook,
       ollamaGeneration: loadOllamaGenerationSettings(),
       ollamaGenerationOverrides: loadOllamaGenerationOverrides(),
@@ -5906,6 +5907,8 @@ interface Tab {
   subagents: boolean;
   /** Per-tab reasoning effort — restored from the session's meta on load so a config reset doesn't flip it back to the global default. */
   currentReasoningEffort: import("../../config.js").ReasoningEffort;
+  /** Per-tab subagent reasoning effort. `undefined` = subagents follow the tab's main effort. */
+  currentSubagentEffort?: import("../../config.js").ReasoningEffort;
   /** User-configured context-window cap (tokens); undefined = per-model default (300K). */
   ctxMaxOverride: number | undefined;
   /** null while the tab is bootstrapping — see `initTabToolset`. UI gates input on `$ready`, which only fires once this is set. */
@@ -6225,17 +6228,36 @@ function mintSessionFor(
   return name;
 }
 
+/** Tab model/subagent preferences as stored in session meta — one shape shared by
+ *  minting, copying a chat, and persisting an explicit UI change. */
+function sessionModelPrefs(
+  tab: Pick<
+    Tab,
+    "currentModel" | "currentReasoningEffort" | "currentSubagentModel" | "currentSubagentEffort"
+  >,
+): ModelPrefs {
+  return {
+    model: tab.currentModel,
+    reasoningEffort: tab.currentReasoningEffort,
+    subagentModel: tab.currentSubagentModel,
+    subagentEffort: tab.currentSubagentEffort,
+  };
+}
+
+/** Subagents follow the main effort until the session has its own selection. */
+function effectiveSubagentEffort(
+  tab: Pick<Tab, "currentReasoningEffort" | "currentSubagentEffort">,
+): Tab["currentReasoningEffort"] {
+  return tab.currentSubagentEffort ?? tab.currentReasoningEffort;
+}
+
 /** The user changed the model/effort/subagent-model enums in the desktop UI —
  *  persist the new values into the open conversation's meta so a resume (even
  *  after a reinstall wiped the config) restores them. */
 function persistSessionModelPrefs(tab: Tab): void {
   if (!tab.currentSession) return;
   try {
-    patchSessionMeta(tab.currentSession, {
-      model: tab.currentModel,
-      reasoningEffort: tab.currentReasoningEffort,
-      subagentModel: tab.currentSubagentModel,
-    });
+    patchSessionMeta(tab.currentSession, sessionModelPrefs(tab));
   } catch (err) {
     emitDiagnosticError("session.model-prefs.persist.failed", err, {
       tabId: tab.id,
@@ -6254,10 +6276,12 @@ function stampSessionModelPrefs(tab: Tab): void {
   try {
     const meta = loadSessionMeta(tab.currentSession);
     if (meta.model !== undefined && meta.reasoningEffort !== undefined) return;
+    const current = sessionModelPrefs(tab);
     patchSessionMeta(tab.currentSession, {
-      model: meta.model ?? tab.currentModel,
-      reasoningEffort: meta.reasoningEffort ?? tab.currentReasoningEffort,
-      subagentModel: meta.subagentModel ?? tab.currentSubagentModel,
+      model: meta.model ?? current.model,
+      reasoningEffort: meta.reasoningEffort ?? current.reasoningEffort,
+      subagentModel: meta.subagentModel ?? current.subagentModel,
+      subagentEffort: meta.subagentEffort ?? current.subagentEffort,
     });
   } catch (err) {
     emitDiagnosticError("session.model-prefs.stamp.failed", err, {
@@ -6364,6 +6388,7 @@ function restoreSessionModelPrefs(tab: Tab, meta: SessionMeta): void {
   }
   tab.currentReasoningEffort = prefs.reasoningEffort;
   tab.currentSubagentModel = prefs.subagentModel;
+  tab.currentSubagentEffort = prefs.subagentEffort;
   bindSessionSubagents(tab, sessionSubagentsEnabled(meta));
 }
 
@@ -6760,7 +6785,7 @@ async function runAdversarialReview(
       system: adversarialReviewSystem(),
       task,
       model,
-      effort: tab.currentReasoningEffort,
+      effort: effectiveSubagentEffort(tab),
       maxResultChars: ADVERSARIAL_REVIEW_MAX_CHARS,
       skillName: ADVERSARIAL_REVIEW_SKILL,
       sink: {
@@ -7347,16 +7372,13 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   function createTabSkeleton(
     initialDir?: string,
     restoreId?: string,
-    restore?: {
+    /** Fresh-channel overrides (New chat / Duplicate) inherit the source session's
+     *  model prefs rather than the global config default. */
+    restore?: Partial<ModelPrefs> & {
       groupId?: string;
       session?: string;
       /** The channel was persisted with no session bound (the neutral state). */
       detached?: boolean;
-      /** Fresh-channel (New chat) overrides — inherit the source session's prefs
-       *  rather than the global config default. */
-      model?: string;
-      reasoningEffort?: import("../../config.js").ReasoningEffort;
-      subagentModel?: string;
       /** Capabilities the mint freezes (Duplicate inherits its source session's set);
        *  absent = the new-chat defaults. */
       capabilities?: SessionCapabilityState;
@@ -7399,6 +7421,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       shellMetricsSince: 0,
       currentModel: model,
       currentSubagentModel: restore?.subagentModel,
+      currentSubagentEffort: restore?.subagentEffort,
       currentReasoningEffort:
         restore?.reasoningEffort ??
         loadReasoningEffort(undefined, defaultReasoningEffortForModel(model)),
@@ -7457,15 +7480,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       skeleton.kind === "adopt"
         ? skeleton.name
         : skeleton.kind === "mint"
-          ? mintSessionFor(
-              dir,
-              {
-                model: tab.currentModel,
-                reasoningEffort: tab.currentReasoningEffort,
-                subagentModel: tab.currentSubagentModel,
-              },
-              { capabilities: mintedCapabilities },
-            )
+          ? mintSessionFor(dir, sessionModelPrefs(tab), { capabilities: mintedCapabilities })
           : "";
     tabs.set(tab.id, tab);
     emitTabDiagnostic(tab, "tab.created", { active: false }, "info");
@@ -8849,15 +8864,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
    *  own `$session_bound` echo, not by a create request: nothing in the UI waits on it. */
   function bindSessionForSend(tab: Tab): void {
     const capabilities = readSessionCapabilities(tab);
-    const name = mintSessionFor(
-      tab.rootDir,
-      {
-        model: tab.currentModel,
-        reasoningEffort: tab.currentReasoningEffort,
-        subagentModel: tab.currentSubagentModel,
-      },
-      { capabilities },
-    );
+    const name = mintSessionFor(tab.rootDir, sessionModelPrefs(tab), { capabilities });
     tab.pendingCapabilities = undefined;
     rebindTabSession(tab, name);
     // List it now: the sidebar is where the user sees the chat they just started.
@@ -9214,9 +9221,9 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       onShellOutput: shellOutputFor(tab),
       subagentSink: subagentSinkFor(tab),
       subagentModel: () => tab.currentSubagentModel ?? tab.currentModel,
-      // The session's effort, not a fixed subagent budget: a spawned child must
-      // reason as hard as the chat that commissioned it.
-      subagentEffort: () => tab.currentReasoningEffort,
+      // The session's subagent effort, falling back to the main effort until the user
+      // picks a separate subagent level.
+      subagentEffort: () => effectiveSubagentEffort(tab),
       // Everything a child inherits from this tab's loop, read at spawn time: the
       // runtime is built after the toolset, and every value here can change
       // mid-session. Hooks matter most — a user's PreToolUse gate must not be
@@ -9580,7 +9587,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
   // `$ready` when it completes — until then `state.ready` keeps the
   // composer disabled, so users can't send a message before the runtime
   // exists. emitBalance was already fire-and-forget.
-  type TabRestore = {
+  type TabRestore = Partial<ModelPrefs> & {
     id?: string;
     session?: string;
     /** Persisted with no session bound: restore it neutral instead of minting. */
@@ -9588,11 +9595,6 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
     active?: boolean;
     groupId?: string;
     pending?: boolean;
-    /** Explicit model prefs for a fresh channel (New chat) so the new tab
-     *  inherits the current session's models instead of the global default. */
-    model?: string;
-    reasoningEffort?: import("../../config.js").ReasoningEffort;
-    subagentModel?: string;
     /** Capability set a fresh channel mints with (Duplicate inherits its source
      *  session's set); absent = the new-chat defaults. */
     capabilities?: SessionCapabilityState;
@@ -10049,9 +10051,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       restore: {
         active: true,
         groupId: tab.groupId,
-        model: spec.prefs.model,
-        reasoningEffort: spec.prefs.reasoningEffort,
-        subagentModel: spec.prefs.subagentModel,
+        ...spec.prefs,
         capabilities: spec.capabilities,
       },
       failed: (err) => {
@@ -11385,11 +11385,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
         // Inherit the source session's models/effort, otherwise the fresh channel
         // falls back to the global config default and drops the per-conversation
         // subagent override entirely.
-        prefs: {
-          model: tab.currentModel,
-          reasoningEffort: tab.currentReasoningEffort,
-          subagentModel: tab.currentSubagentModel,
-        },
+        prefs: sessionModelPrefs(tab),
       });
       return;
     }
@@ -11411,11 +11407,7 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       openFreshChat(tab, {
         origin: "duplicate",
         requestId,
-        prefs: {
-          model: tab.currentModel,
-          reasoningEffort: tab.currentReasoningEffort,
-          subagentModel: tab.currentSubagentModel,
-        },
+        prefs: sessionModelPrefs(tab),
         capabilities: readSessionCapabilities(tab),
         seed: { content: context, autoRun: loadDuplicateSessionAutoProceed() },
       });
@@ -11719,6 +11711,15 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
           tab.currentReasoningEffort = msg.reasoningEffort;
           tab.runtime?.loop.configure({ reasoningEffort: msg.reasoningEffort });
           persistSessionModelPrefs(tab);
+        }
+        if (msg.subagentEffort !== undefined) {
+          if (
+            isReasoningEffort(msg.subagentEffort) &&
+            msg.subagentEffort !== tab.currentSubagentEffort
+          ) {
+            tab.currentSubagentEffort = msg.subagentEffort;
+            persistSessionModelPrefs(tab);
+          }
         }
         if (msg.editMode !== undefined) {
           saveEditMode(msg.editMode);

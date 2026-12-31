@@ -566,6 +566,7 @@
       "modelSwitched": "Model → {model}",
       "subagentModelSwitched": "Subagent model → {model}",
       "effortSwitched": "Effort → {effort}",
+      "subagentEffortSwitched": "Subagent effort → {effort}",
       "modeSwitched": "Mode: {mode}",
       "taskComplete": "Task complete",
       "region": "Settings notifications",

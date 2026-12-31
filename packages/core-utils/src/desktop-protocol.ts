@@ -1392,6 +1392,9 @@ export interface SettingsEvent {
   searchSettings?: SearchSettingsMap;
   /** Per-tab subagent model. Absent = the tab's own model, screened through the configured backup list. */
   subagentModel?: string;
+  /** Effective reasoning effort subagents in this tab run with; absent = follows
+   *  `reasoningEffort`. */
+  subagentEffort?: ReasoningEffort;
   /** Per-field visibility toggles for the bottom status row. Absent = all default to true. */
   statusBar?: StatusBarToggles;
   /** Effective native Ollama generation values after environment/config/default resolution. */
@@ -1803,6 +1806,8 @@ export interface SettingsPatch {
   fallbackModels?: string[];
   /** Per-tab subagent model to persist. Absent leaves the existing value. */
   subagentModel?: string;
+  /** Subagent reasoning effort for this session; absent leaves the value untouched. */
+  subagentEffort?: ReasoningEffort;
   /** Persisted provider settings to write, keyed like
    *  `SettingsPayload.providerSettings`. Only keys a provider declares are applied;
    *  an empty value clears the setting. */

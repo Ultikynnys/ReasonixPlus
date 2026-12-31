@@ -1669,7 +1669,7 @@ describe("composer-pill-space", () => {
       const main = container.querySelector(".model-pill:not(.effort-pill)");
       const effort = container.querySelector(".effort-pill");
       expect(main?.getAttribute("data-pill-tag")).toBe("M");
-      expect(effort?.getAttribute("data-pill-tag")).toBe("E");
+      expect(effort?.getAttribute("data-pill-tag")).toBe("ME");
       // The notch is drawn from that attribute, so it stays out of the label text.
       expect(main?.textContent).toBe("DS · deepseek-v4-flash");
     });

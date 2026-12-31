@@ -4996,9 +4996,9 @@ html[data-platform="macos"] .startup-loading-overlay {
 .composer-foot .model-pill:not(.mode-pill):hover {
   background: var(--panel-2);
 }
-/* Corner notch naming each picker: "M" main agent, "S" subagent, "E" effort, "G" edit
-   gate. The letter rides `data-pill-tag`, so it never joins the button's label text or
-   its accessible name. */
+/* Corner notch naming each picker: "M" main agent, "S" subagent, "ME" model effort,
+   "SE" subagent effort, "G" edit gate. The tag rides `data-pill-tag`, so it never
+   joins the button's label text or its accessible name. */
 .composer-foot .model-pill[data-pill-tag] {
   position: relative;
   /* Room for the notch's diagonal so it never paints over the chevron. */
