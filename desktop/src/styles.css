@@ -5000,9 +5000,21 @@ html[data-platform="macos"] .startup-loading-overlay {
    "SE" subagent effort, "G" edit gate. The tag rides `data-pill-tag`, so it never
    joins the button's label text or its accessible name. */
 .composer-foot .model-pill[data-pill-tag] {
+  --pill-tag-w: 18px;
+  --pill-tag-h: 13px;
+  --pill-tag-pad: 1px 1px 0 0;
   position: relative;
   /* Room for the notch's diagonal so it never paints over the chevron. */
   padding-right: 11px;
+}
+/* Two-letter effort tags need a wider ribbon so the diagonal never clips the
+   first letter, with matching content padding on the pill. */
+.composer-foot .model-pill[data-pill-tag="ME"],
+.composer-foot .model-pill[data-pill-tag="SE"] {
+  --pill-tag-w: 30px;
+  --pill-tag-h: 15px;
+  --pill-tag-pad: 1px 2px 0 0;
+  padding-right: 18px;
 }
 .composer-foot .model-pill[data-pill-tag]::after {
   content: attr(data-pill-tag);
@@ -5012,9 +5024,9 @@ html[data-platform="macos"] .startup-loading-overlay {
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
-  width: 18px;
-  height: 13px;
-  padding: 1px 1px 0 0;
+  width: var(--pill-tag-w);
+  height: var(--pill-tag-h);
+  padding: var(--pill-tag-pad);
   font-size: var(--fs-8);
   font-weight: 700;
   line-height: 1;
