@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BrowserSearchResult,
   __resolveBrowserCoreForTests,
@@ -109,6 +109,8 @@ interface SerpBehavior {
   presentResult?: Record<string, boolean>;
   /** What reading the probed element returns; null means the element is absent. */
   sectionResult?: { selector: string; text: string } | null;
+  /** Simulates a renderer that stopped answering page reads. */
+  hangContent?: boolean;
 } /** A playwright-core stand-in: records what the transport asks of it, per SERP. */
 function fakeBrowser(behavior: { duckduckgo?: SerpBehavior; bing?: SerpBehavior } = {}): {
   browserType: unknown;
@@ -198,8 +200,10 @@ function fakeBrowser(behavior: { duckduckgo?: SerpBehavior; bing?: SerpBehavior 
                   current.scrollY = (current.scrollY ?? 0) + (current.viewportHeight ?? 1200);
                 },
               },
-              content: async () =>
-                waited ? (current.htmlAfterWait ?? current.html) : current.html,
+              content: async () => {
+                if (current.hangContent) return await new Promise<string>(() => {});
+                return waited ? (current.htmlAfterWait ?? current.html) : current.html;
+              },
             }),
             close: async () => {
               calls.push({ kind: "close" });
@@ -333,6 +337,26 @@ describe("openPageSession", () => {
     expect(fake.calls.some((call) => call.kind === "init")).toBe(true);
     await session.close();
     expect(fake.calls.at(-1)!.kind).toBe("close");
+  });
+
+  it("closes a page whose renderer stops answering instead of hanging", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeBrowser({ bing: { hangContent: true } });
+      __setBrowserCoreLoaderForTests(() => coreOf(fake.browserType));
+      const session = await openPageSession(BROWSER, copy);
+      const pending = session.navigate("https://example.com/stuck");
+      const failure = expect(pending).rejects.toThrow(
+        /page stopped responding.*reading the page content/,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      await failure;
+      expect(session.closed).toBe(true);
+      expect(fake.calls.filter((call) => call.kind === "close")).toHaveLength(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("scrolls with End and reports the position it reached", async () => {

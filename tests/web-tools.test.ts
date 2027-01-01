@@ -12,6 +12,7 @@ import {
 } from "../src/tools/browser-search.js";
 import {
   closeWebFetchPages,
+  closeWebFetchPagesForSession,
   fillQueryTemplate,
   formatSearchResults,
   htmlToText,
@@ -2100,6 +2101,59 @@ describe("web_search through the managed browser engine", () => {
     },
   );
 
+  it.skipIf(!declared)("opens one page for parallel searches in the same session", async () => {
+    let opened = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    __setBrowserCoreLoaderForTests(
+      () =>
+        ({
+          kind: "ok",
+          core: {
+            webkit: {
+              executablePath: () => "/fake/chrome",
+              launch: async () => ({
+                newContext: async () => {
+                  opened += 1;
+                  await gate;
+                  return {
+                    newPage: async () =>
+                      pageStub({
+                        html: DDG_HTML,
+                        title: "SERP",
+                        url: "https://duckduckgo.com/",
+                      }).page,
+                    close: async () => undefined,
+                  };
+                },
+                close: async () => undefined,
+              }),
+            },
+          },
+        }) as never,
+    );
+    const registry = new ToolRegistry();
+    registerWebTools(registry, { configPath });
+    const one = registry.dispatch(
+      "web_search",
+      JSON.stringify({ query: "deepseek balance", topK: 2 }),
+      { sessionName: "parallel-search" },
+    );
+    const two = registry.dispatch(
+      "web_search",
+      JSON.stringify({ query: "deepseek balance", topK: 2 }),
+      { sessionName: "parallel-search" },
+    );
+    release();
+    const [first, second] = await Promise.all([one, two]);
+    // One live page is shared: a second context would be pinned forever after overwrite.
+    expect(opened).toBe(1);
+    expect(first).toContain("https://example.com/docs");
+    expect(second).toContain("https://example.com/docs");
+  });
+
   it.skipIf(!declared)("lets a per-call Stop cancel a browser search", async () => {
     let resolutions = 0;
     __setBrowserCoreLoaderForTests(() => {
@@ -2255,6 +2309,138 @@ describe("web_fetch through the managed browser engine", () => {
     expect(readFileSync(preview!).toString()).toBe("page-png");
     // A render is a small transient window, not the SERP viewport.
     expect(contexts[0]?.viewport).toEqual({ width: 900, height: 1200 });
+  });
+
+  it.skipIf(!declared)(
+    "closes the driven page for one session without touching others",
+    async () => {
+      const opened: Array<{ closed: boolean }> = [];
+      __setBrowserCoreLoaderForTests(
+        () =>
+          ({
+            kind: "ok",
+            core: {
+              webkit: {
+                executablePath: () => "/fake/chrome",
+                launch: async () => ({
+                  newContext: async () => {
+                    const state = { closed: false };
+                    opened.push(state);
+                    return {
+                      newPage: async () =>
+                        pageStub({
+                          html: PAGE_HTML,
+                          title: "Rendered Page",
+                          url: "https://example.com/final",
+                        }).page,
+                      close: async () => {
+                        state.closed = true;
+                      },
+                    };
+                  },
+                  close: async () => undefined,
+                }),
+              },
+            },
+          }) as never,
+      );
+      const registry = new ToolRegistry();
+      registerWebTools(registry, { configPath });
+      await registry.dispatch("web_fetch", JSON.stringify({ url: "https://example.com/parent" }), {
+        sessionName: "parent",
+        rootDir,
+      });
+      await registry.dispatch("web_fetch", JSON.stringify({ url: "https://example.com/child" }), {
+        sessionName: "child",
+        rootDir,
+      });
+      expect(opened).toHaveLength(2);
+
+      await closeWebFetchPagesForSession("child");
+      expect(opened.map((state) => state.closed)).toEqual([false, true]);
+
+      // The parent page is still the same open page: reading it opens no new context.
+      const read = (await registry.dispatch("web_fetch", JSON.stringify({ action: "read" }), {
+        sessionName: "parent",
+        rootDir,
+      })) as string;
+      expect(read).toContain("script-rendered body text");
+      expect(opened).toHaveLength(2);
+    },
+  );
+
+  it.skipIf(!declared)("serializes parallel fetches on one session page", async () => {
+    let currentUrl = "";
+    let active = 0;
+    let maxActive = 0;
+    const page = {
+      goto: async (url: string) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        currentUrl = url;
+        active -= 1;
+        return { status: () => 200 };
+      },
+      waitForSelector: async () => ({}),
+      waitForLoadState: async () => undefined,
+      addInitScript: async () => undefined,
+      content: async () =>
+        `<html><head><title>${currentUrl}</title></head><body><p>${currentUrl}</p></body></html>`,
+      title: async () => currentUrl,
+      url: () => currentUrl,
+      screenshot: async () => Buffer.from("page-png"),
+      evaluate: async (expression: string) => {
+        if (expression.includes("scrollY")) {
+          return {
+            url: currentUrl,
+            title: currentUrl,
+            scrollY: 0,
+            docHeight: 100,
+            viewportHeight: 100,
+          };
+        }
+        return {};
+      },
+      waitForTimeout: async () => undefined,
+      click: async () => undefined,
+      goBack: async () => undefined,
+      keyboard: { press: async () => undefined },
+    };
+    __setBrowserCoreLoaderForTests(
+      () =>
+        ({
+          kind: "ok",
+          core: {
+            webkit: {
+              executablePath: () => "/fake/chrome",
+              launch: async () => ({
+                newContext: async () => ({
+                  newPage: async () => page,
+                  close: async () => undefined,
+                }),
+                close: async () => undefined,
+              }),
+            },
+          },
+        }) as never,
+    );
+    const registry = new ToolRegistry();
+    registerWebTools(registry, { configPath });
+    const [first, second] = await Promise.all([
+      registry.dispatch("web_fetch", JSON.stringify({ url: "https://example.com/first" }), {
+        sessionName: "serial",
+        rootDir,
+      }),
+      registry.dispatch("web_fetch", JSON.stringify({ url: "https://example.com/second" }), {
+        sessionName: "serial",
+        rootDir,
+      }),
+    ]);
+    // A shared tab handles one navigation at a time, so each call sees its own page.
+    expect(maxActive).toBe(1);
+    expect(first).toContain("https://example.com/first");
+    expect(second).toContain("https://example.com/second");
   });
 
   it.skipIf(!declared)("keeps the rendered text when the capture fails", async () => {

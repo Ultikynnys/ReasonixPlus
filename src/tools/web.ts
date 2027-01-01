@@ -1293,27 +1293,54 @@ const FETCH_TRANSPORTS: ReadonlyMap<SearchEngineFetchStrategy, FetchTransport> =
 interface LivePage {
   session: PageSession;
   browser: SearchEngineBrowser;
+  /** Serializes page operations: one tab cannot be navigated twice at once. */
+  tail: Promise<void>;
 }
 
 /** One page per agent session: it lives until the agent closes it, the way a browser tab
  *  stays open between tool calls. No idle timer, because a later call must find the page
  *  it left, including after a long think. */
 const livePages = new Map<string, LivePage>();
+/** Pages still opening, so parallel calls share one page instead of leaking all but one. */
+interface PageOpening {
+  promise: Promise<LivePage>;
+  cancel: AbortController;
+}
+const openingPages = new Map<string, PageOpening>();
 
 function pageKey(sessionName: string, browser: SearchEngineBrowser): string {
   return `${sessionName}\u0000${browser}`;
 }
 
 async function closeLivePage(key: string): Promise<void> {
+  const opening = openingPages.get(key);
+  if (opening) {
+    opening.cancel.abort();
+    openingPages.delete(key);
+  }
   const entry = livePages.get(key);
   if (!entry) return;
   livePages.delete(key);
   await entry.session.close().catch(() => undefined);
 }
 
+async function closeLivePageKeys(keys: Iterable<string>): Promise<void> {
+  await Promise.all([...new Set(keys)].map((key) => closeLivePage(key)));
+}
+
+function livePageKeys(): string[] {
+  return [...livePages.keys(), ...openingPages.keys()];
+}
+
 /** Close every driven page (teardown and tests). */
 export async function closeWebFetchPages(): Promise<void> {
-  await Promise.all([...livePages.keys()].map((key) => closeLivePage(key)));
+  await closeLivePageKeys(livePageKeys());
+}
+
+/** Close the driven page(s) owned by one agent session when that session ends. */
+export async function closeWebFetchPagesForSession(sessionName: string): Promise<void> {
+  const prefix = `${sessionName}\u0000`;
+  await closeLivePageKeys(livePageKeys().filter((key) => key.startsWith(prefix)));
 }
 
 async function livePageFor(
@@ -1323,11 +1350,95 @@ async function livePageFor(
 ): Promise<LivePage> {
   const key = pageKey(sessionName, browser);
   const existing = livePages.get(key);
-  if (existing) return existing;
-  const session = await openPageSession(browser, browserRenderCopy(browser), { signal });
-  const entry: LivePage = { session, browser };
-  livePages.set(key, entry);
-  return entry;
+  if (existing) {
+    if (!existing.session.closed) return existing;
+    livePages.delete(key);
+  }
+  const pendingOpening = openingPages.get(key);
+  if (pendingOpening) return pendingOpening.promise;
+  const cancel = new AbortController();
+  const opening = { cancel } as PageOpening;
+  const promise = openPageSession(browser, browserRenderCopy(browser), {
+    signal: mergeSignals(signal, cancel.signal),
+  })
+    .then(async (session) => {
+      if (cancel.signal.aborted) {
+        await session.close().catch(() => undefined);
+        throw new Error("web_fetch: the page was closed while opening");
+      }
+      const entry: LivePage = { session, browser, tail: Promise.resolve() };
+      livePages.set(key, entry);
+      return entry;
+    })
+    .finally(() => {
+      if (openingPages.get(key) === opening) openingPages.delete(key);
+    });
+  opening.promise = promise;
+  openingPages.set(key, opening);
+  return promise;
+}
+
+/** Run one operation on a live page, strictly after the previous one. */
+function withPageLock<T>(entry: LivePage, work: () => Promise<T>): Promise<T> {
+  const run = entry.tail.then(
+    () => work(),
+    () => work(),
+  );
+  entry.tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+/** Page-gone errors: a crashed browser or a closed context, not a bad request. */
+const DEAD_PAGE = /target page|has been closed|context was closed|browser has been closed/i;
+
+/** Run `work` on the session page, strictly after the previous operation. A page that closed
+ *  itself is dropped from the map; a dead page may reopen once for a navigation. */
+async function runOnLivePage<T>(
+  key: string,
+  entry: LivePage,
+  canReopen: boolean,
+  work: (page: PageSession) => Promise<T>,
+  reopen: () => Promise<LivePage>,
+): Promise<T> {
+  return await withPageLock(entry, async () => {
+    try {
+      return await work(entry.session);
+    } catch (err) {
+      if (entry.session.closed) {
+        if (livePages.get(key) === entry) livePages.delete(key);
+        throw err;
+      }
+      if (!DEAD_PAGE.test(messageOf(err))) throw err;
+      await closeLivePage(key);
+      if (!canReopen) throw err;
+      const reopened = await reopen();
+      return await withPageLock(reopened, () => work(reopened.session));
+    }
+  });
+}
+
+/** Search through the session page, sharing the lock with driven fetches. */
+async function withSearchPage<T>(
+  sessionName: string,
+  browser: SearchEngineBrowser,
+  signal: AbortSignal | undefined,
+  work: (page: PageSession | undefined) => Promise<T>,
+): Promise<T> {
+  const key = pageKey(sessionName, browser);
+  let entry: LivePage;
+  try {
+    entry = await livePageFor(sessionName, browser, signal);
+  } catch (err) {
+    // Only a browser that cannot open falls back to the engine's own error path; a cancelled
+    // or torn-down open must stay cancelled instead of starting an unowned page.
+    if (err instanceof RenderUnavailableError) return await work(undefined);
+    throw err;
+  }
+  const reopen = () => livePageFor(sessionName, browser, signal);
+  return await runOnLivePage(key, entry, false, work, reopen);
 }
 
 /** What a driven call asked the page to do. */
@@ -1385,9 +1496,6 @@ function actOnPage(
   }
 }
 
-/** Page-gone errors: a crashed browser or a closed context, not a bad request. */
-const DEAD_PAGE = /target page|has been closed|context was closed|browser has been closed/i;
-
 /** Run `work` on the session page. A navigation may reopen once, since a dead browser is
  *  recoverable there; a step cannot, because a fresh page has nothing to step on. */
 async function withLivePage<T>(
@@ -1397,15 +1505,11 @@ async function withLivePage<T>(
   work: (page: PageSession) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  const key = pageKey(sessionName, browser);
   const entry = await livePageFor(sessionName, browser, signal);
-  try {
-    return await work(entry.session);
-  } catch (err) {
-    if (!canReopen || !DEAD_PAGE.test(messageOf(err))) throw err;
-    await closeLivePage(pageKey(sessionName, browser));
-    const reopened = await livePageFor(sessionName, browser, signal);
-    return await work(reopened.session);
-  }
+  return await runOnLivePage(key, entry, canReopen, work, () =>
+    livePageFor(sessionName, browser, signal),
+  );
 }
 
 /** Drive the session's page: navigate, act, then report what the page holds now. */
@@ -1427,13 +1531,25 @@ async function fetchDrivenPage(
   if ((action === "click" || action === "wait") && !control.selector) {
     throw new Error(`web_fetch: action "${action}" needs a selector`);
   }
-  const open = livePages.get(pageKey(sessionName, browser));
+  const key = pageKey(sessionName, browser);
+  let open = livePages.get(key);
+  if (open?.session.closed) {
+    livePages.delete(key);
+    open = undefined;
+  }
   if (action === "status") {
     // Inspecting the page must never fail: "nothing open" is a state, not an error.
     if (!open) {
       return { url: "", text: "page: closed; nothing is open in this session", truncated: false };
     }
-    const at = await open.session.status({ signal: opts.signal });
+    const entry = open;
+    const at = await runOnLivePage(
+      key,
+      entry,
+      false,
+      (page) => page.status({ signal: opts.signal }),
+      () => livePageFor(sessionName, browser, opts.signal),
+    );
     return {
       url: at.url,
       title: at.title || undefined,
@@ -2333,28 +2449,29 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
       // fetch share one tab, as the MCP browser does. A cancelled call opens nothing, and a
       // direct-read engine opens nothing unless this call needs a page to read.
       const needsPage = browser !== null || Boolean(args.url);
-      const live =
+      const runSearch = <T>(work: (page: PageSession | undefined) => Promise<T>): Promise<T> =>
         needsPage && !signal?.aborted
-          ? await livePageFor(sessionName, browser ?? BROWSER_SEARCH_ENGINES[0], signal).catch(
-              () => undefined,
-            )
-          : undefined;
+          ? withSearchPage(sessionName, browser ?? BROWSER_SEARCH_ENGINES[0], signal, work)
+          : work(undefined);
       let source: string | undefined;
       let results: SearchResult[];
-      if (args.url) {
-        if (!fillQueryTemplate(args.url, args.query).startsWith("http")) {
+      const listingUrl = args.url;
+      if (listingUrl) {
+        if (!fillQueryTemplate(listingUrl, args.query).startsWith("http")) {
           throw new Error(t("webErrors.fetchInvalidUrl"));
         }
-        const driven = await webSearchByUrl(args.query, {
-          url: args.url,
-          ...(args.linkSelector ? { linkSelector: args.linkSelector } : {}),
-          topK: args.topK ?? defaultTopK,
-          engine,
-          endpoint,
-          configPath: opts.configPath,
-          signal,
-          ...(live ? { page: live.session } : {}),
-        });
+        const driven = await runSearch((page) =>
+          webSearchByUrl(args.query, {
+            url: listingUrl,
+            ...(args.linkSelector ? { linkSelector: args.linkSelector } : {}),
+            topK: args.topK ?? defaultTopK,
+            engine,
+            endpoint,
+            configPath: opts.configPath,
+            signal,
+            ...(page ? { page } : {}),
+          }),
+        );
         results = driven.results;
         source = driven.source;
         if (results.length === 0) {
@@ -2363,16 +2480,18 @@ export function registerWebTools(registry: ToolRegistry, opts: WebToolsOptions =
           );
         }
       } else {
-        results = await webSearch(args.query, {
-          topK: args.topK ?? defaultTopK,
-          // A managed browser takes seconds to launch and load, so the per-call Stop has
-          // to reach it too, not only the turn's Esc.
-          signal,
-          engine,
-          endpoint,
-          configPath: opts.configPath,
-          ...(live ? { page: live.session } : {}),
-        });
+        results = await runSearch((page) =>
+          webSearch(args.query, {
+            topK: args.topK ?? defaultTopK,
+            // A managed browser takes seconds to launch and load, so the per-call Stop has
+            // to reach it too, not only the turn's Esc.
+            signal,
+            engine,
+            endpoint,
+            configPath: opts.configPath,
+            ...(page ? { page } : {}),
+          }),
+        );
       }
       if (results.length === 0) {
         consecutiveEmptySearches++;

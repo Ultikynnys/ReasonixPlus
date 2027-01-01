@@ -123,6 +123,13 @@ const SEARCH_BUDGET_MS = 60_000;
 const MIN_PHASE_MS = 5_000;
 /** A browser is expensive to launch and cheap to keep; drop it once searches stop. */
 const IDLE_CLOSE_MS = 60_000;
+/** A page operation that takes longer than this is a wedged renderer, not a slow page:
+ *  its context is closed so the browser can replace it and stop burning CPU. */
+const PAGE_OP_TIMEOUT_MS = 15_000;
+/** Opening a context/page is bounded too, so a wedged browser cannot hold a tool call. */
+const PAGE_OPEN_TIMEOUT_MS = 30_000;
+/** Closing a wedged context must not hold the caller: the browser is released after this. */
+const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 /** Wall pages are not slowness: waiting out the full result window on one only delays
  *  the next backend. */
 const SERP_WALL = /captcha|verify you are human|access denied|unusual traffic|anomaly|not a robot/i;
@@ -307,11 +314,7 @@ async function closeBrowser(browser: SearchEngineBrowser): Promise<void> {
   state.idleTimer = undefined;
   if (idleTimer) clearTimeout(idleTimer);
   if (!instance) return;
-  try {
-    await instance.close();
-  } catch {
-    /* Already gone — a stale child is not worth a tool failure. */
-  }
+  await closeBounded(() => instance.close());
 }
 
 /** Tear down every browser this module launched (teardown, tests). */
@@ -343,7 +346,7 @@ async function launch(browser: SearchEngineBrowser, copy: EngineCopy): Promise<P
     throw new Error(copy("launchFailed", { message: messageOf(err) }));
   }
   if (state.generation !== generation) {
-    await launched.close().catch(() => undefined);
+    await closeBounded(() => launched.close());
     throw new Error(copy("cannotReach", { message: CANCELLED }));
   }
   state.instance = launched;
@@ -367,15 +370,90 @@ async function browserFor(browser: SearchEngineBrowser, copy: EngineCopy): Promi
   return pending;
 }
 
-/** Race an awaited browser step against the caller's abort, so Stop cancels a search. */
-function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return work;
-  if (signal.aborted) return Promise.reject(new Error(ABORTED));
+/** Race an awaited browser step against the caller's abort and an optional timeout, so a
+ *  stopped search or a wedged renderer cannot hold a tool call forever. */
+function abortable<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  timeout?: { ms: number; operation: string },
+): Promise<T> {
+  if (signal?.aborted) {
+    void work.catch(() => undefined);
+    return Promise.reject(new Error(ABORTED));
+  }
+  if (!signal && !timeout) return work;
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error(ABORTED));
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (settle: () => void): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      settle();
+    };
+    const onAbort = () => finish(() => reject(new Error(ABORTED)));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (timeout) {
+      timer = setTimeout(
+        () => finish(() => reject(new PageStalledError(timeout.operation, timeout.ms))),
+        timeout.ms,
+      );
+      timer.unref?.();
+    }
+    work.then(
+      (value) => finish(() => resolve(value)),
+      (err) => finish(() => reject(err)),
+    );
   });
+}
+
+/** A renderer that stopped answering: distinct from a caller abort, so the page is evicted
+ *  instead of being reported as a cancelled search. */
+class PageStalledError extends Error {
+  constructor(operation: string, timeoutMs: number, message?: string) {
+    super(
+      message ??
+        `page stopped responding (${operation} timed out after ${Math.round(timeoutMs / 1000)}s)`,
+    );
+    this.name = "PageStalledError";
+  }
+}
+
+/** Bound one page operation so a dead renderer is replaced instead of hanging the tool. */
+function pageOp<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  operation: string,
+): Promise<T> {
+  return abortable(work, signal, { ms: PAGE_OP_TIMEOUT_MS, operation });
+}
+
+/** Ordinary page failures fall back; a stalled renderer or a caller abort must propagate so
+ *  Stop wins and a wedged page is evicted instead of being treated as missing content. */
+function unlessLost<T>(work: Promise<T>, fallback: () => T | Promise<T>): Promise<T> {
+  return work.catch((err: unknown) => {
+    if (err instanceof PageStalledError || messageOf(err) === ABORTED) throw err;
+    return fallback();
+  });
+}
+
+/** Close a context or browser without letting a wedged peer hold the caller or the pin. */
+async function closeBounded(close: () => Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve()
+        .then(close)
+        .catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CONTEXT_CLOSE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 const ABORTED = "search aborted";
@@ -403,6 +481,48 @@ async function openContext(
       throw new Error(copy("launchFailed", { message: messageOf(err) }));
     }
   }
+}
+
+/** Open a context within the launch ceiling; a context that arrives after the timeout is
+ *  closed instead of leaked. Callers wrap the error in their own user-facing copy. */
+async function openContextWithin(
+  browser: SearchEngineBrowser,
+  copy: EngineCopy,
+  options: PwContextOptions,
+  signal: AbortSignal | undefined,
+): Promise<PwContext> {
+  const opening = openContext(browser, copy, options);
+  try {
+    return await abortable(opening, signal, {
+      ms: PAGE_OPEN_TIMEOUT_MS,
+      operation: "opening the page",
+    });
+  } catch (err) {
+    void opening.then((context) => closeBounded(() => context.close())).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Open a tab within the page ceiling, so a wedged browser cannot hold a tool call. */
+function openPageWithin(context: PwContext, signal: AbortSignal | undefined): Promise<PwPage> {
+  return abortable(context.newPage(), signal, {
+    ms: PAGE_OPEN_TIMEOUT_MS,
+    operation: "opening a page",
+  });
+}
+
+/** Navigate with a grace window beyond Playwright's own timeout, so a stuck IPC call returns. */
+function gotoPage(
+  page: PwPage,
+  url: string,
+  waitUntil: "domcontentloaded" | "load",
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<PwResponse | null> {
+  return abortable(page.goto(url, { waitUntil, timeout: timeoutMs }), signal, {
+    ms: timeoutMs + 5_000,
+    operation: "navigating",
+  });
 }
 
 /** Run `work` on a fresh page in a fresh context of the cached managed browser, then
@@ -437,8 +557,11 @@ export const SILENCE_MEDIA = `(() => {
   if (root) new MutationObserver(sweep).observe(root, { childList: true, subtree: true });
 })();`;
 
-async function silencePage(page: PwPage): Promise<void> {
-  await page.addInitScript(SILENCE_MEDIA).catch(() => undefined);
+async function silencePage(page: PwPage, signal?: AbortSignal): Promise<void> {
+  await unlessLost(
+    pageOp(page.addInitScript(SILENCE_MEDIA), signal, "preparing the page"),
+    () => undefined,
+  );
 }
 
 export async function withManagedPage<T>(
@@ -446,13 +569,18 @@ export async function withManagedPage<T>(
   copy: EngineCopy,
   work: (page: PwPage) => Promise<T>,
 ): Promise<T> {
-  const context = await openContext(browser, copyForBrowser(browser, copy));
+  const context = await openContextWithin(
+    browser,
+    copyForBrowser(browser, copy),
+    CONTEXT_OPTIONS,
+    undefined,
+  );
   try {
-    const page = await context.newPage();
+    const page = await openPageWithin(context, undefined);
     await silencePage(page);
     return await work(page);
   } finally {
-    await context.close().catch(() => undefined);
+    await closeBounded(() => context.close());
   }
 }
 
@@ -492,14 +620,14 @@ async function openRenderContext(
   bound: EngineCopy,
   signal: AbortSignal | undefined,
 ): Promise<PwContext> {
-  const opening = openContext(browser, bound, {
-    ...CONTEXT_OPTIONS,
-    viewport: RENDER_VIEWPORT,
-  });
   try {
-    return await abortable(opening, signal);
+    return await openContextWithin(
+      browser,
+      bound,
+      { ...CONTEXT_OPTIONS, viewport: RENDER_VIEWPORT },
+      signal,
+    );
   } catch (err) {
-    void opening.then((context) => context.close()).catch(() => undefined);
     if (messageOf(err) === ABORTED) throw err;
     throw new RenderUnavailableError(messageOf(err));
   }
@@ -520,40 +648,54 @@ export async function renderManagedPage(
   const deadline = Date.now() + (opts.budgetMs ?? RENDER_BUDGET_MS);
   const context = await openRenderContext(browser, bound, opts.signal);
   try {
-    const page = await abortable(context.newPage(), opts.signal);
-    await silencePage(page);
+    const page = await openPageWithin(context, opts.signal);
+    await silencePage(page, opts.signal);
     try {
-      await abortable(
-        page.goto(url, { waitUntil: "load", timeout: phaseTimeout(deadline, NAV_TIMEOUT_MS) }),
-        opts.signal,
-      );
+      await gotoPage(page, url, "load", phaseTimeout(deadline, NAV_TIMEOUT_MS), opts.signal);
     } catch (err) {
       if (messageOf(err) === ABORTED) throw new Error(bound("cannotReach", { message: ABORTED }));
       throw new Error(bound("cannotReach", { message: messageOf(err) }));
     }
     // Best effort: a page that never idles still has a usable document, and waiting on a
     // poller would burn the budget for nothing.
-    await abortable(
-      page.waitForLoadState("networkidle", { timeout: phaseTimeout(deadline, RENDER_SETTLE_MS) }),
-      opts.signal,
-    ).catch(() => undefined);
-    const html = await page.content();
-    const title = (await page.title().catch(() => "")).trim();
-    const preview = await abortable(page.screenshot({ type: "png" }), opts.signal).catch(
+    await unlessLost(
+      abortable(
+        page.waitForLoadState("networkidle", { timeout: phaseTimeout(deadline, RENDER_SETTLE_MS) }),
+        opts.signal,
+        { ms: RENDER_SETTLE_MS + 2_000, operation: "settling the page" },
+      ),
+      () => undefined,
+    );
+    const html = await pageOp(page.content(), opts.signal, "reading the page content");
+    const title = (
+      await unlessLost(pageOp(page.title(), opts.signal, "reading the page title"), () => "")
+    ).trim();
+    const preview = await unlessLost<Buffer | undefined>(
+      pageOp(page.screenshot({ type: "png" }), opts.signal, "capturing the page"),
       () => undefined,
     );
     return { url: page.url(), title, html, preview };
   } finally {
-    await context.close().catch(() => undefined);
+    await closeBounded(() => context.close());
   }
 }
 
 /** One driven step (click, wait, back) must never hang a tool call. */
 const SESSION_STEP_MS = 15_000;
+/** Playwright's own timeout fires first; the extra window catches a stuck IPC call. */
+const SESSION_STEP_GRACE_MS = SESSION_STEP_MS + 5_000;
 /** More presses than any page needs to mount its sections. */
 const SESSION_MAX_SCROLLS = 12;
 /** Let newly mounted content arrive before measuring. */
 const SCROLL_SETTLE_MS = 500;
+
+function stepOp<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  operation: string,
+): Promise<T> {
+  return abortable(work, signal, { ms: SESSION_STEP_GRACE_MS, operation });
+}
 
 /** Where the page is: enough for a caller to tell "more below" from "the end". */
 export interface PageState {
@@ -598,6 +740,8 @@ export interface PageSession {
   /** Position only: cheap enough to poll between steps. */
   status(opts?: PageSessionOptions): Promise<PageState>;
   close(): Promise<void>;
+  /** True once the page was closed explicitly or because its renderer stopped responding. */
+  readonly closed: boolean;
 }
 
 /** Text of one element, or null when the page has none. String expression, so nothing
@@ -637,6 +781,8 @@ function presenceScript(selectors: readonly string[]): string {
 }
 
 class ManagedPageSession implements PageSession {
+  private shut = false;
+
   constructor(
     private readonly browser: SearchEngineBrowser,
     private readonly copy: EngineCopy,
@@ -644,80 +790,126 @@ class ManagedPageSession implements PageSession {
     private readonly page: PwPage,
   ) {}
 
+  get closed(): boolean {
+    return this.shut;
+  }
+
   async navigate(url: string, opts: PageSessionOptions = {}): Promise<PageActionResult> {
-    try {
-      await abortable(
-        this.page.goto(url, { waitUntil: "load", timeout: NAV_TIMEOUT_MS }),
-        opts.signal,
-      );
-    } catch (err) {
-      const message = messageOf(err);
-      throw new Error(this.copy("cannotReach", { message }));
-    }
-    return await this.snapshot(opts, false);
+    return await this.guard(async () => {
+      try {
+        await gotoPage(this.page, url, "load", NAV_TIMEOUT_MS, opts.signal);
+      } catch (err) {
+        const message = messageOf(err);
+        if (err instanceof PageStalledError || /timeout|timed out/i.test(message)) {
+          await this.close();
+          throw new PageStalledError(
+            "navigation",
+            NAV_TIMEOUT_MS,
+            this.copy("cannotReach", { message }),
+          );
+        }
+        throw new Error(this.copy("cannotReach", { message }));
+      }
+      return await this.snapshot(opts, false);
+    });
   }
 
   async waitFor(selector: string, opts: PageSessionOptions = {}): Promise<PageActionResult> {
-    const appeared = await this.tryWaitFor(selector, opts);
-    return await this.snapshot(opts, appeared);
+    return await this.guard(async () => {
+      const appeared = await this.tryWaitFor(selector, opts);
+      return await this.snapshot(opts, appeared);
+    });
   }
 
   async scroll(times: number, opts: PageSessionOptions = {}): Promise<PageActionResult> {
-    const presses = Math.max(1, Math.min(Math.trunc(times) || 1, SESSION_MAX_SCROLLS));
-    for (let press = 0; press < presses; press += 1) {
-      await abortable(this.page.keyboard.press("End"), opts.signal);
-      await abortable(this.page.waitForTimeout(SCROLL_SETTLE_MS), opts.signal).catch(
-        () => undefined,
-      );
-    }
-    return await this.snapshot(opts, true);
+    return await this.guard(async () => {
+      const presses = Math.max(1, Math.min(Math.trunc(times) || 1, SESSION_MAX_SCROLLS));
+      for (let press = 0; press < presses; press += 1) {
+        await pageOp(this.page.keyboard.press("End"), opts.signal, "scrolling the page");
+        await unlessLost(
+          pageOp(this.page.waitForTimeout(SCROLL_SETTLE_MS), opts.signal, "settling the scroll"),
+          () => undefined,
+        );
+      }
+      return await this.snapshot(opts, true);
+    });
   }
 
   async click(selector: string, opts: PageSessionOptions = {}): Promise<PageActionResult> {
-    const clicked = await abortable(
-      this.page.click(selector, { timeout: SESSION_STEP_MS }),
-      opts.signal,
-    )
-      .then(() => true)
-      .catch((err: unknown) => {
-        if (messageOf(err) === ABORTED) throw err;
-        // A missing element is an answer, not a failure: the state reports what is there.
-        return false;
-      });
-    return await this.snapshot({ ...opts, probes: [...(opts.probes ?? []), selector] }, clicked);
+    return await this.guard(async () => {
+      // A missing element is an answer, not a failure: the state reports what is there.
+      const clicked = await unlessLost(
+        stepOp(
+          this.page.click(selector, { timeout: SESSION_STEP_MS }),
+          opts.signal,
+          "clicking the page",
+        ).then(() => true),
+        () => false,
+      );
+      return await this.snapshot({ ...opts, probes: [...(opts.probes ?? []), selector] }, clicked);
+    });
   }
 
   async back(opts: PageSessionOptions = {}): Promise<PageActionResult> {
-    const went = await abortable(this.page.goBack({ timeout: SESSION_STEP_MS }), opts.signal)
-      .then(() => true)
-      .catch(() => false);
-    return await this.snapshot(opts, went);
+    return await this.guard(async () => {
+      const went = await unlessLost(
+        stepOp(this.page.goBack({ timeout: SESSION_STEP_MS }), opts.signal, "navigating back").then(
+          () => true,
+        ),
+        () => false,
+      );
+      return await this.snapshot(opts, went);
+    });
   }
 
   async read(opts: PageSessionOptions & { fullPage?: boolean } = {}): Promise<PageActionResult> {
-    return await this.snapshot(opts, false);
+    return await this.guard(() => this.snapshot(opts, false));
   }
 
   /** Where the page stands, without reading it: no navigation, no markup, no screenshot. */
   async status(opts: PageSessionOptions = {}): Promise<PageState> {
-    return await abortable(this.page.evaluate<PageState>(PAGE_STATE_SCRIPT), opts.signal).catch(
-      () => this.blindState(),
+    return await this.guard(async () =>
+      unlessLost(
+        pageOp(
+          this.page.evaluate<PageState>(PAGE_STATE_SCRIPT),
+          opts.signal,
+          "reading the page state",
+        ),
+        () => this.blindState(opts.signal),
+      ),
     );
   }
 
   async close(): Promise<void> {
-    await this.context.close().catch(() => undefined);
-    unpinBrowser(this.browser);
+    if (this.shut) return;
+    this.shut = true;
+    try {
+      await closeBounded(() => this.context.close());
+    } finally {
+      unpinBrowser(this.browser);
+    }
+  }
+
+  /** Evict a page whose renderer stopped answering; the next call gets a fresh one. */
+  private async guard<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (err) {
+      if (err instanceof PageStalledError) await this.close();
+      throw err;
+    }
   }
 
   /** Wait for the caller's selector as part of a step, reporting whether it arrived. */
   private async tryWaitFor(selector: string, opts: PageSessionOptions): Promise<boolean> {
-    return await abortable(
-      this.page.waitForSelector(selector, { timeout: SESSION_STEP_MS }),
-      opts.signal,
-    )
-      .then(() => true)
-      .catch(() => false);
+    return await unlessLost(
+      stepOp(
+        this.page.waitForSelector(selector, { timeout: SESSION_STEP_MS }),
+        opts.signal,
+        "waiting for a selector",
+      ).then(() => true),
+      () => false,
+    );
   }
 
   /** Settle, then report the page as it stands: markup, screenshot, position, probes. */
@@ -728,52 +920,79 @@ class ManagedPageSession implements PageSession {
     let hit = acted;
     if (opts.waitFor) hit = (await this.tryWaitFor(opts.waitFor, opts)) || hit;
     // Best effort: a page that never idles still has usable content.
-    await abortable(
-      this.page.waitForLoadState("networkidle", { timeout: RENDER_SETTLE_MS }),
-      opts.signal,
-    ).catch(() => undefined);
+    await unlessLost(
+      abortable(
+        this.page.waitForLoadState("networkidle", { timeout: RENDER_SETTLE_MS }),
+        opts.signal,
+        { ms: RENDER_SETTLE_MS + 2_000, operation: "settling the page" },
+      ),
+      () => undefined,
+    );
     const extra = Math.min(Math.max(opts.waitMs ?? 0, 0), RENDER_SETTLE_MS);
     if (extra > 0)
-      await abortable(this.page.waitForTimeout(extra), opts.signal).catch(() => undefined);
-    const state = await abortable(
-      this.page.evaluate<PageState>(PAGE_STATE_SCRIPT),
-      opts.signal,
-    ).catch(() => this.blindState());
-    const html = await abortable(this.page.content(), opts.signal);
-    const preview = await abortable(
-      this.page.screenshot({ type: "png", ...(opts.fullPage ? { fullPage: true } : {}) }),
-      opts.signal,
-    ).catch(() => undefined);
+      await unlessLost(
+        abortable(this.page.waitForTimeout(extra), opts.signal, {
+          ms: extra + 2_000,
+          operation: "settling the page",
+        }),
+        () => undefined,
+      );
+    const state = await unlessLost(
+      pageOp(
+        this.page.evaluate<PageState>(PAGE_STATE_SCRIPT),
+        opts.signal,
+        "reading the page state",
+      ),
+      () => this.blindState(opts.signal),
+    );
+    const html = await pageOp(this.page.content(), opts.signal, "reading the page content");
+    const preview = await unlessLost<Buffer | undefined>(
+      pageOp(
+        this.page.screenshot({ type: "png", ...(opts.fullPage ? { fullPage: true } : {}) }),
+        opts.signal,
+        "capturing the page",
+      ),
+      () => undefined,
+    );
     const probes = opts.probes?.length ? opts.probes : [];
     const present = probes.length
-      ? await abortable(
-          this.page.evaluate<Record<string, boolean>>(presenceScript(probes)),
-          opts.signal,
-        ).catch(() => ({}) as Record<string, boolean>)
+      ? await unlessLost<Record<string, boolean>>(
+          pageOp(
+            this.page.evaluate<Record<string, boolean>>(presenceScript(probes)),
+            opts.signal,
+            "probing the page",
+          ),
+          () => ({}),
+        )
       : {};
     const section = probes.length
-      ? ((await abortable(
-          this.page.evaluate<{ selector: string; text: string } | null>(
-            sectionScript(probes[0] as string),
+      ? ((await unlessLost<{ selector: string; text: string } | null>(
+          pageOp(
+            this.page.evaluate<{ selector: string; text: string } | null>(
+              sectionScript(probes[0] as string),
+            ),
+            opts.signal,
+            "reading the section",
           ),
-          opts.signal,
-        ).catch(() => null)) ?? undefined)
+          () => null,
+        )) ?? undefined)
       : undefined;
     return { state, html, preview, present, acted: hit, ...(section ? { section } : {}) };
   }
 
   /** Position unknown (the page refused the probe), but the address is still good. */
-  private blindState(): Promise<PageState> {
-    return this.page.title().then(
-      (title) => ({
-        url: this.page.url(),
-        title: title.trim(),
-        scrollY: 0,
-        docHeight: 0,
-        viewportHeight: 0,
-      }),
-      () => ({ url: this.page.url(), title: "", scrollY: 0, docHeight: 0, viewportHeight: 0 }),
+  private async blindState(signal?: AbortSignal): Promise<PageState> {
+    const title = await unlessLost(
+      pageOp(this.page.title(), signal, "reading the page title"),
+      () => "",
     );
+    return {
+      url: this.page.url(),
+      title: title.trim(),
+      scrollY: 0,
+      docHeight: 0,
+      viewportHeight: 0,
+    };
   }
 }
 
@@ -789,12 +1008,12 @@ export async function openPageSession(
   const context = await openRenderContext(browser, bound, opts.signal);
   pinBrowser(browser);
   try {
-    const page = await abortable(context.newPage(), opts.signal);
-    await silencePage(page);
+    const page = await openPageWithin(context, opts.signal);
+    await silencePage(page, opts.signal);
     return new ManagedPageSession(browser, bound, context, page);
   } catch (err) {
     unpinBrowser(browser);
-    await context.close().catch(() => undefined);
+    await closeBounded(() => context.close());
     if (messageOf(err) === ABORTED) throw err;
     throw new RenderUnavailableError(messageOf(err));
   }
@@ -834,29 +1053,33 @@ async function runSerp(
 ): Promise<SerpAttempt> {
   // A session page is the agent's own tab: the SERP is read through it, so a search and a
   // fetch share one page the way the MCP browser does.
-  const context = session ? undefined : await openContext(browser, copy);
+  const context = session
+    ? undefined
+    : await openContextWithin(browser, copy, CONTEXT_OPTIONS, signal);
   try {
-    const page = context ? await context.newPage() : undefined;
-    if (page) await silencePage(page);
+    const page = context ? await openPageWithin(context, signal) : undefined;
+    if (page) await silencePage(page, signal);
     let status = 0;
     let first: string;
     try {
       if (page) {
-        const response = await abortable(
-          page.goto(serp.url(query), {
-            waitUntil: "domcontentloaded",
-            timeout: phaseTimeout(deadline, NAV_TIMEOUT_MS),
-          }),
+        const response = await gotoPage(
+          page,
+          serp.url(query),
+          "domcontentloaded",
+          phaseTimeout(deadline, NAV_TIMEOUT_MS),
           signal,
         );
         status = response?.status() ?? 0;
-        first = await page.content();
+        first = await pageOp(page.content(), signal, "reading the page content");
       } else {
         first = (await session!.navigate(serp.url(query), { signal })).html;
       }
     } catch (err) {
       // A caller's Stop is final; an unreachable SERP leaves the next one to try.
       if (messageOf(err) === ABORTED) throw new Error(copy("cannotReach", { message: ABORTED }));
+      // A session page that closed itself has no page left to try the next SERP on.
+      if (session?.closed) throw err;
       const message = messageOf(err);
       return {
         serp,
@@ -880,19 +1103,23 @@ async function runSerp(
     let html = first;
     try {
       if (page) {
-        await abortable(page.waitForSelector(serp.resultSelector, { timeout: waitMs }), signal);
-        html = await page.content();
+        await abortable(page.waitForSelector(serp.resultSelector, { timeout: waitMs }), signal, {
+          ms: waitMs + 5_000,
+          operation: "waiting for the result",
+        });
+        html = await pageOp(page.content(), signal, "reading the page content");
       } else {
         html = (await session!.waitFor(serp.resultSelector, { signal })).html;
       }
     } catch (err) {
       // The caller giving up is not a withheld SERP; report it as the cancellation it is.
       if (messageOf(err) === ABORTED) throw new Error(copy("cannotReach", { message: ABORTED }));
+      if (session?.closed) throw err;
       settled = false;
     }
     return { serp, results: parse(html), html, status, settled, waitMs };
   } finally {
-    await context?.close().catch(() => undefined);
+    if (context) await closeBounded(() => context.close());
   }
 }
 

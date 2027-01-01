@@ -44,6 +44,7 @@ import {
 import { resolveContextTokens } from "../telemetry/stats.js";
 import { ToolRegistry } from "../tools.js";
 import { mergeSignals } from "./jobs.js";
+import { closeWebFetchPagesForSession } from "./web.js";
 
 export { DEFAULT_SUBAGENT_TIMEOUT_SEC, MAX_SUBAGENT_TIMEOUT_SEC };
 
@@ -697,6 +698,8 @@ export async function spawnSubagent(opts: SpawnSubagentOptions): Promise<Subagen
     clearInterval(heartbeat);
     deadline.signal.removeEventListener("abort", onAbort);
     deadline.cancel();
+    // The child's session ends here; its headless page must not stay pinned and alive.
+    await closeWebFetchPagesForSession(sessionName).catch(() => undefined);
     if (abandoned) {
       // The child is still inside a step that outlived its own abort. Ask it to close and
       // leave it there: the parent's turn must not wait on a tool call that never returns,

@@ -350,9 +350,11 @@ import {
   uninstallSkills,
 } from "../../skills/index.js";
 import { createSoundPack, listSoundPacks, removeSoundPack } from "../../sound-packs/store.js";
+import { closeBrowserSearches } from "../../tools/browser-search.js";
 import { isProcessElevated } from "../../tools/shell/exec.js";
 import { BUILTIN_ALLOWLIST } from "../../tools/shell/parse.js";
 import { coveredRuleScopes } from "../../tools/shell/rule-scope.js";
+import { closeWebFetchPages } from "../../tools/web.js";
 
 import {
   type OpenrouterBudget,
@@ -9337,6 +9339,10 @@ export async function desktopCommand(opts: DesktopOptions): Promise<void> {
       [...tabs.values()].map((t) => t.toolset?.jobs.shutdown(1500) ?? Promise.resolve()),
     );
     await browserRegistry.closeAll().catch(() => undefined);
+    await Promise.race([
+      Promise.allSettled([closeWebFetchPages(), closeBrowserSearches()]),
+      sleep(2500),
+    ]);
     process.exit(0);
   }
   process.on("SIGTERM", () => {

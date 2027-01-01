@@ -22,6 +22,10 @@ import {
 } from "../src/prompt-fragments.js";
 import { estimateRequestTokens } from "../src/tokenizer.js";
 import { ToolRegistry } from "../src/tools.js";
+import {
+  __setBrowserCoreLoaderForTests,
+  closeBrowserSearches,
+} from "../src/tools/browser-search.js";
 import { registerPlanTool } from "../src/tools/plan.js";
 import { registerSeeImageTool } from "../src/tools/see-image.js";
 import {
@@ -42,15 +46,16 @@ import {
   spawnSubagent,
 } from "../src/tools/subagent.js";
 import { registerTodoTool } from "../src/tools/todo.js";
+import { closeWebFetchPages, registerWebTools } from "../src/tools/web.js";
 import { useTempHome } from "./support/env-sandbox.js";
 import {
   type FakeResponseShape,
   makeFakeClient,
   neverResolvingFetch,
 } from "./support/fake-client.js";
+import { pageStub } from "./support/page-stub.js";
 import { MATERIAL_REASONING_LOOP } from "./support/repetition-fixtures.js";
 import { makeTempDir, removeTempDir } from "./support/temp-dir.js";
-
 function makeClient(responses: FakeResponseShape[]): DeepSeekClient {
   return makeFakeClient(responses, { echoMessages: true }).client;
 }
@@ -232,6 +237,78 @@ describe("registerSubagentTool", () => {
     const progress = events.filter((e) => e.kind === "progress");
     expect(progress.length).toBe(1);
     expect(progress[0]?.iter).toBe(1);
+  });
+
+  it("closes the child's live web page when the run ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "reasonix-subagent-web-"));
+    const configPath = join(dir, "config.json");
+    writeConfig({ webSearchEngine: "playwright-webkit" }, configPath);
+    const contexts: Array<{ closed: boolean }> = [];
+    __setBrowserCoreLoaderForTests(
+      () =>
+        ({
+          kind: "ok",
+          core: {
+            webkit: {
+              executablePath: () => "/fake/chrome",
+              launch: async () => ({
+                newContext: async () => {
+                  const state = { closed: false };
+                  contexts.push(state);
+                  return {
+                    newPage: async () =>
+                      pageStub({
+                        html: "<html><body><p>child page</p></body></html>",
+                        title: "Child Page",
+                        url: "https://example.com/page",
+                      }).page,
+                    close: async () => {
+                      state.closed = true;
+                    },
+                  };
+                },
+                close: async () => undefined,
+              }),
+            },
+          },
+        }) as never,
+    );
+    const parent = new ToolRegistry();
+    registerWebTools(parent, { configPath });
+    const client = makeClient([
+      {
+        content: "",
+        tool_calls: [
+          {
+            id: "call_web",
+            type: "function",
+            function: {
+              name: "web_fetch",
+              arguments: JSON.stringify({ url: "https://example.com/page" }),
+            },
+          },
+        ],
+      },
+      { content: "done" },
+    ]);
+    try {
+      const result = await spawnSubagent({
+        client,
+        parentRegistry: parent,
+        system: "research",
+        task: "fetch the page",
+        model: "deepseek-v4-flash",
+        inherited: { hookCwd: dir },
+      });
+      expect(result.success).toBe(true);
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]?.closed).toBe(true);
+    } finally {
+      __setBrowserCoreLoaderForTests(null);
+      await closeWebFetchPages();
+      await closeBrowserSearches();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("stops and trims a degenerating streamed child response", async () => {
